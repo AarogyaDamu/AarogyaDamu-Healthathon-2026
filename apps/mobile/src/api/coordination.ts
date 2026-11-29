@@ -1,5 +1,5 @@
 
-import { mobileApiFetch } from './client';
+import { getMobileSessionEpoch, mobileApiFetch } from './client';
 import type { QuestionnaireQuestion } from '@aarogyadamu/contracts';
 
 export type WorkspaceRole = 'PATIENT' | 'CAREGIVER' | 'DOCTOR';
@@ -99,9 +99,54 @@ export interface QuestionnaireResponse {
   questions: QuestionnaireQuestion[];
 }
 
+const CONTEXT_CACHE_TTL_MS = 15000;
+let cachedContextEntry: {
+  epoch: number;
+  data: WorkspaceContext;
+  cachedAt: number;
+} | null = null;
+let inFlightContextRequest: {
+  epoch: number;
+  promise: Promise<WorkspaceContext>;
+} | null = null;
+
+export function invalidateCoordinationContextCache(): void {
+  cachedContextEntry = null;
+  inFlightContextRequest = null;
+}
+
 export const coordinationApi = {
-  getContext() {
-    return mobileApiFetch<WorkspaceContext>('/coordination/context');
+  async getContext(options: { force?: boolean } = {}) {
+    const epoch = getMobileSessionEpoch();
+    const now = Date.now();
+    if (
+      !options.force &&
+      cachedContextEntry &&
+      cachedContextEntry.epoch === epoch &&
+      now - cachedContextEntry.cachedAt < CONTEXT_CACHE_TTL_MS
+    ) {
+      return cachedContextEntry.data;
+    }
+
+    if (!options.force && inFlightContextRequest && inFlightContextRequest.epoch === epoch) {
+      return inFlightContextRequest.promise;
+    }
+
+    const promise = mobileApiFetch<WorkspaceContext>('/coordination/context')
+      .then((data) => {
+        if (getMobileSessionEpoch() === epoch) {
+          cachedContextEntry = { epoch, data, cachedAt: Date.now() };
+        }
+        return data;
+      })
+      .finally(() => {
+        if (inFlightContextRequest?.promise === promise) {
+          inFlightContextRequest = null;
+        }
+      });
+
+    inFlightContextRequest = { epoch, promise };
+    return promise;
   },
 
   getDoctors() {

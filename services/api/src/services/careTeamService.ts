@@ -9,7 +9,11 @@ export class CareTeamService {
   static async getCareTeam(patientId: string): Promise<CareTeamMember[]> {
     // 1. Get explicit team members from PatientCareTeamMember
     const teamMembers = await prisma.patientCareTeamMember.findMany({
-      where: { patientId, status: 'ACTIVE' },
+      where: {
+        patientId, status: 'ACTIVE',
+        role: { in: ['DOCTOR', 'NURSE', 'DIABETES_EDUCATOR', 'CARE_COORDINATOR'] },
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      },
       include: {
         clinician: {
           select: {

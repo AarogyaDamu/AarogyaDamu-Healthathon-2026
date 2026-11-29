@@ -112,7 +112,7 @@ export default function PersonalProfileScreen() {
                 setFullName(t);
                 if (nameError) setNameError(null);
               }}
-              placeholder="e.g. Pranav Mirage"
+              placeholder="e.g. Full Name"
               error={nameError || undefined}
             />
 

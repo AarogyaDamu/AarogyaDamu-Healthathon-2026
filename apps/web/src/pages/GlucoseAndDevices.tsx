@@ -6,19 +6,20 @@ import {
   X,
 } from 'lucide-react';
 import {
-  getCgmAnalytics,
+  getCgmMetrics,
   getCgmDevices,
   disconnectCgmDevice,
   uploadCgmCsv,
 } from '../api/client';
+import type { CgmDeviceConnectionItem, CgmMetricsSummary } from '../api/types';
 import { useAuth } from '../context/AuthContext';
 
 export const GlucoseAndDevices: FC = () => {
   const { user } = useAuth();
   const patientId = user?.id || '';
 
-  const [analytics, setAnalytics] = useState<any | null>(null);
-  const [devices, setDevices] = useState<any[]>([]);
+  const [metrics, setMetrics] = useState<CgmMetricsSummary | null>(null);
+  const [devices, setDevices] = useState<CgmDeviceConnectionItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
   const [csvContent, setCsvContent] = useState<string>('');
@@ -29,18 +30,20 @@ export const GlucoseAndDevices: FC = () => {
   const fetchData = async () => {
     if (!patientId) return;
     setLoading(true);
+    setMessage(null);
     try {
-      const [analyticsRes, devicesRes] = await Promise.all([
-        getCgmAnalytics(patientId, 14).catch(() => null),
-        getCgmDevices(patientId).catch(() => ({ success: true, devices: [] })),
+      const [metricsRes, devicesRes] = await Promise.all([
+        getCgmMetrics(patientId, { timeframe: '14d' }),
+        getCgmDevices(patientId),
       ]);
 
-      if (analyticsRes?.analytics) {
-        setAnalytics(analyticsRes.analytics);
-      }
-      setDevices(devicesRes?.devices || []);
+      setMetrics(metricsRes.metrics ?? null);
+      setDevices(devicesRes.devices ?? []);
     } catch (err: any) {
       console.error('Failed to load patient glucose & device data:', err);
+      setMetrics(null);
+      setDevices([]);
+      setMessage({ type: 'error', text: err?.message || 'Failed to load glucose & device data' });
     } finally {
       setLoading(false);
     }
@@ -57,25 +60,31 @@ export const GlucoseAndDevices: FC = () => {
       setMessage({ type: 'success', text: 'Device disconnected successfully' });
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || 'Failed to disconnect device' });
+      setMessage({ type: 'error', text: err?.message || 'Failed to disconnect device' });
     }
   };
 
   const handleCsvUpload = async () => {
-    if (!csvContent.trim()) return;
+    const trimmedCsv = csvContent.trim();
+    if (!trimmedCsv) return;
+    if (trimmedCsv.length < 10) {
+      setMessage({ type: 'error', text: 'CSV content must include at least one header and glucose reading row.' });
+      return;
+    }
     setUploading(true);
     setMessage(null);
     try {
-      const res = await uploadCgmCsv(patientId, csvContent, uploadProvider);
+      const res = await uploadCgmCsv(patientId, trimmedCsv);
+      const ingestedCount = res.result?.ingestedCount ?? 0;
       setMessage({
         type: 'success',
-        text: `Successfully imported ${res.importedCount || 0} glucose readings!`,
+        text: `Successfully imported ${ingestedCount} glucose readings!`,
       });
       setShowUploadModal(false);
       setCsvContent('');
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || 'Upload failed' });
+      setMessage({ type: 'error', text: err?.message || 'Upload failed' });
     } finally {
       setUploading(false);
     }
@@ -91,11 +100,12 @@ export const GlucoseAndDevices: FC = () => {
     reader.readAsText(file);
   };
 
-  const meanGlucose = analytics?.meanGlucoseMgDl ?? 124;
-  const tir = analytics?.timeInRangePercent ?? 75;
-  const tbr = analytics?.timeBelowRangePercent ?? 2;
-  const tar = analytics?.timeAboveRangePercent ?? 23;
-  const gmi = analytics?.gmi ?? 6.2;
+  const hasMetricsData = Boolean(metrics && metrics.totalReadingsCount > 0);
+  const meanGlucose = metrics?.meanGlucoseMgDl ?? null;
+  const tir = metrics?.timeInRangePercent ?? 0;
+  const tbr = metrics?.timeBelowRangePercent ?? 0;
+  const tar = metrics?.timeAboveRangePercent ?? 0;
+  const gmi = metrics?.gmiPercent ?? null;
 
   // Determine color status for glucose value
   const getGlucoseStatusColor = (val: number) => {
@@ -105,7 +115,7 @@ export const GlucoseAndDevices: FC = () => {
     return { bg: 'bg-purple-600', text: 'text-purple-700', label: 'Very High', alert: true };
   };
 
-  const status = getGlucoseStatusColor(meanGlucose);
+  const status = meanGlucose !== null ? getGlucoseStatusColor(meanGlucose) : null;
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6 space-y-6">
@@ -152,115 +162,142 @@ export const GlucoseAndDevices: FC = () => {
         </div>
       )}
 
-      {/* Main Glucose Display Card */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">
-            Average Blood Glucose (14-Day)
-          </span>
-          <span className="text-xs font-medium text-slate-400">Continuous CGM</span>
+      {loading ? (
+        <div className="bg-white p-8 rounded-2xl border border-slate-200/90 shadow-xs text-center text-xs text-slate-500">
+          Loading CGM metrics and connected devices...
         </div>
+      ) : !hasMetricsData ? (
+        <div className="bg-white p-8 rounded-2xl border border-dashed border-slate-300 shadow-xs text-center space-y-3">
+          <h2 className="text-sm font-bold text-slate-900">No CGM Data Ingested Yet</h2>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Upload a LibreView, Dexcom Clarity, or generic glucose CSV file to compute real Time in Range (TIR) and Glucose Management Indicator (GMI) metrics.
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowUploadModal(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-xs font-bold shadow-xs transition"
+          >
+            <Upload className="h-4 w-4" />
+            <span>Upload CGM File</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Main Glucose Display Card */}
+          <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">
+                Average Blood Glucose (14-Day)
+              </span>
+              <span className="text-xs font-medium text-slate-400">Continuous CGM</span>
+            </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
-          <div className="flex items-baseline gap-3">
-            <span className="text-5xl font-black text-slate-900">
-              {meanGlucose.toFixed(0)}
-            </span>
-            <div className="space-y-1">
-              <span className="text-sm font-bold text-slate-500">mg/dL</span>
-              <div className="flex items-center gap-1">
-                <span
-                  className={`inline-block h-2.5 w-2.5 rounded-full ${status.bg}`}
-                />
-                <span className={`text-xs font-bold ${status.text}`}>{status.label}</span>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+              <div className="flex items-baseline gap-3">
+                <span className="text-5xl font-black text-slate-900">
+                  {meanGlucose !== null ? meanGlucose.toFixed(0) : '--'}
+                </span>
+                <div className="space-y-1">
+                  <span className="text-sm font-bold text-slate-500">mg/dL</span>
+                  {status && (
+                    <div className="flex items-center gap-1">
+                      <span
+                        className={`inline-block h-2.5 w-2.5 rounded-full ${status.bg}`}
+                      />
+                      <span className={`text-xs font-bold ${status.text}`}>{status.label}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4 border-t sm:border-t-0 sm:border-l border-slate-100 sm:pl-6 pt-4 sm:pt-0">
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-400 block">
+                    Estimated A1c (GMI)
+                  </span>
+                  <span className="text-xl font-bold text-slate-800">
+                    {gmi !== null ? `${gmi.toFixed(1)}%` : '--'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-400 block">
+                    Target Range Goal
+                  </span>
+                  <span className="text-xl font-bold text-emerald-700">70–180 mg/dL</span>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 border-t sm:border-t-0 sm:border-l border-slate-100 sm:pl-6 pt-4 sm:pt-0">
-            <div>
-              <span className="text-[11px] font-semibold text-slate-400 block">
-                Estimated A1c (GMI)
+          {/* Time In Range (TIR) Card */}
+          <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Time in Range (TIR)</h2>
+                <p className="text-xs text-slate-500">
+                  Percentage of readings within the target healthy glycemic zone.
+                </p>
+              </div>
+              <span
+                className={`text-xs font-bold px-3 py-1 rounded-full ${
+                  tir >= 70
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    : 'bg-amber-100 text-amber-800 border border-amber-200'
+                }`}
+              >
+                {tir >= 70 ? 'Target Met (≥70%)' : 'Goal: Reach ≥70%'}
               </span>
-              <span className="text-xl font-bold text-slate-800">{gmi.toFixed(1)}%</span>
             </div>
-            <div>
-              <span className="text-[11px] font-semibold text-slate-400 block">
-                Target Range Goal
-              </span>
-              <span className="text-xl font-bold text-emerald-700">70–180 mg/dL</span>
-            </div>
-          </div>
-        </div>
-      </div>
 
-      {/* Time In Range (TIR) Card */}
-      <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">Time in Range (TIR)</h2>
-            <p className="text-xs text-slate-500">
-              Percentage of readings within the target healthy glycemic zone.
-            </p>
-          </div>
-          <span
-            className={`text-xs font-bold px-3 py-1 rounded-full ${
-              tir >= 70
-                ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                : 'bg-amber-100 text-amber-800 border border-amber-200'
-            }`}
-          >
-            {tir >= 70 ? 'Target Met (≥70%)' : 'Goal: Reach ≥70%'}
-          </span>
-        </div>
+            {/* Stacked Percentage Bar */}
+            <div className="h-7 w-full rounded-xl bg-slate-100 overflow-hidden flex shadow-inner">
+              {tbr > 0 && (
+                <div
+                  style={{ width: `${tbr}%` }}
+                  className="bg-amber-500 flex items-center justify-center text-[10px] font-bold text-white"
+                  title={`Low: ${tbr.toFixed(1)}%`}
+                >
+                  {tbr >= 5 && `${tbr.toFixed(0)}%`}
+                </div>
+              )}
+              {tir > 0 && (
+                <div
+                  style={{ width: `${tir}%` }}
+                  className="bg-emerald-600 flex items-center justify-center text-[11px] font-black text-white"
+                  title={`In Range: ${tir.toFixed(1)}%`}
+                >
+                  {tir.toFixed(1)}% In Range
+                </div>
+              )}
+              {tar > 0 && (
+                <div
+                  style={{ width: `${tar}%` }}
+                  className="bg-amber-400 flex items-center justify-center text-[10px] font-bold text-slate-900"
+                  title={`High: ${tar.toFixed(1)}%`}
+                >
+                  {tar >= 5 && `${tar.toFixed(0)}%`}
+                </div>
+              )}
+            </div>
 
-        {/* Stacked Percentage Bar */}
-        <div className="h-7 w-full rounded-xl bg-slate-100 overflow-hidden flex shadow-inner">
-          {tbr > 0 && (
-            <div
-              style={{ width: `${tbr}%` }}
-              className="bg-amber-500 flex items-center justify-center text-[10px] font-bold text-white"
-              title={`Low: ${tbr.toFixed(1)}%`}
-            >
-              {tbr >= 5 && `${tbr.toFixed(0)}%`}
+            {/* Legend */}
+            <div className="flex flex-wrap items-center justify-between text-xs text-slate-600 pt-1">
+              <div className="flex items-center gap-1.5">
+                <div className="h-3 w-3 rounded-full bg-amber-500" />
+                <span>Low (&lt;70): <strong className="text-slate-900">{tbr.toFixed(1)}%</strong></span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="h-3 w-3 rounded-full bg-emerald-600" />
+                <span>In Range (70–180): <strong className="text-slate-900">{tir.toFixed(1)}%</strong></span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="h-3 w-3 rounded-full bg-amber-400" />
+                <span>High (&gt;180): <strong className="text-slate-900">{tar.toFixed(1)}%</strong></span>
+              </div>
             </div>
-          )}
-          {tir > 0 && (
-            <div
-              style={{ width: `${tir}%` }}
-              className="bg-emerald-600 flex items-center justify-center text-[11px] font-black text-white"
-              title={`In Range: ${tir.toFixed(1)}%`}
-            >
-              {tir.toFixed(1)}% In Range
-            </div>
-          )}
-          {tar > 0 && (
-            <div
-              style={{ width: `${tar}%` }}
-              className="bg-amber-400 flex items-center justify-center text-[10px] font-bold text-slate-900"
-              title={`High: ${tar.toFixed(1)}%`}
-            >
-              {tar >= 5 && `${tar.toFixed(0)}%`}
-            </div>
-          )}
-        </div>
-
-        {/* Legend */}
-        <div className="flex flex-wrap items-center justify-between text-xs text-slate-600 pt-1">
-          <div className="flex items-center gap-1.5">
-            <div className="h-3 w-3 rounded-full bg-amber-500" />
-            <span>Low (&lt;70): <strong className="text-slate-900">{tbr.toFixed(1)}%</strong></span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <div className="h-3 w-3 rounded-full bg-emerald-600" />
-            <span>In Range (70–180): <strong className="text-slate-900">{tir.toFixed(1)}%</strong></span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <div className="h-3 w-3 rounded-full bg-amber-400" />
-            <span>High (&gt;180): <strong className="text-slate-900">{tar.toFixed(1)}%</strong></span>
-          </div>
-        </div>
-      </div>
+        </>
+      )}
 
       {/* Connected Devices Card */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs space-y-4">
@@ -306,7 +343,7 @@ export const GlucoseAndDevices: FC = () => {
                     Sensor: {device.deviceModel || 'CGM'} • S/N: {device.serialNumber || 'Active'}
                   </p>
                 </div>
-                {device.connectionStatus === 'ACTIVE' && (
+                {(device.connectionStatus === 'CONNECTED' || device.connectionStatus === 'ACTIVE') && (
                   <button
                     type="button"
                     onClick={() => handleDisconnect(device.id)}

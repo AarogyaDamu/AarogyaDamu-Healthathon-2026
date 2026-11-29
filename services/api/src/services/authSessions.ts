@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 import jwt from 'jsonwebtoken';
-import { PrismaClient, User } from '@prisma/client';
+import { Prisma, PrismaClient, User } from '@prisma/client';
 import { env } from '../config/env';
 import { runWithTenantContext } from '../db/tenantContext';
 
@@ -22,6 +22,26 @@ function createAccessToken(user: Pick<User, 'id' | 'email' | 'isSyntheticDemo' |
     env.JWT_SECRET,
     { expiresIn: env.JWT_EXPIRES_IN as any }
   );
+}
+
+export async function createAuthSessionInTransaction(
+  tx: Prisma.TransactionClient,
+  user: Pick<User, 'id' | 'email' | 'isSyntheticDemo' | 'isClinician'>
+): Promise<{ token: string; refreshToken: string }> {
+  const sessionId = randomBytes(16).toString('hex');
+  const refreshToken = randomBytes(32).toString('base64url');
+  const expiresAt = new Date(Date.now() + REFRESH_SESSION_LIFETIME_MS);
+
+  await tx.authSession.create({
+    data: {
+      id: sessionId,
+      userId: user.id,
+      expiresAt,
+      tokens: { create: { tokenHash: hashToken(refreshToken), expiresAt } },
+    },
+  });
+
+  return { token: createAccessToken(user, sessionId), refreshToken };
 }
 
 export async function createAuthSession(

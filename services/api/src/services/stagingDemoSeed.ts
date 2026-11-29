@@ -29,6 +29,9 @@ export const DEMO_PATIENT3_NAME = 'Sunita Sharma [Synthetic Demo C]';
 export const DEMO_CAREGIVER_EMAIL = 'meera.joshi@family.aarogyadamu.local';
 export const DEMO_CAREGIVER_NAME = 'Meera Joshi [Synthetic Caregiver]';
 
+export const PRANAV_PATIENT_EMAIL = 'pmirge@aarogyadamu.com';
+export const PRANAV_PATIENT_NAME = 'Pranav Mirge';
+
 export const SYNTHETIC_DEMO_BANNER = 'SYNTHETIC DEMO DATA — NOT A REAL PATIENT RECORD';
 
 /**
@@ -43,6 +46,7 @@ export interface StagingDemoSeedOptions {
   patient2Password?: string;
   patient3Password?: string;
   caregiverPassword?: string;
+  pranavPassword?: string;
   rotatePasswords?: boolean;
 }
 
@@ -88,6 +92,12 @@ export interface StagingSeedResult {
   hasPatientLink: boolean;
   message: string;
   syntheticPatients?: SyntheticPatientSummary[];
+  pranavPatient?: {
+    id: string;
+    email: string;
+    name: string;
+    assignedToDoctor: boolean;
+  } | null;
   featureFlagsSummary?: {
     readOnlyVerified: number;
     agenticFlagsDisabled: boolean;
@@ -1337,25 +1347,12 @@ async function seedSinglePatientClinicalData(
     role: 'PATIENT',
   };
 
-  // 1. DoctorPatientAssignment (requires doctor userId matching doctorId + PracticeMembership)
-  await runScoped(prisma, doctorCtx, async (tx) => {
-    await tx.doctorPatientAssignment.upsert({
-      where: {
-        doctorId_patientId: {
-          doctorId: doctor.id,
-          patientId: patient.id,
-        },
-      },
-      create: {
-        doctorId: doctor.id,
-        patientId: patient.id,
-        status: 'ACTIVE',
-        activatedAt: new Date(now - 30 * dayMs),
-      },
-      update: {
-        status: 'ACTIVE',
-      },
-    });
+  // Operator-only, signed staging capability. Ordinary doctor contexts have no
+  // assignment write policy and cannot invoke this operation successfully.
+  await runScoped(prisma, {
+    ...doctorCtx, workerScope: 'STAGING_BOOTSTRAP_WORKER',
+  }, async (tx) => {
+    await tx.$executeRaw`SELECT public.provision_staging_assignment(${doctor.id}, ${patient.id})`;
   });
   stats.assignments++;
 
@@ -1675,24 +1672,32 @@ async function seedSinglePatientClinicalData(
         where: { idempotencyKey: appt.idempotencyKey },
       });
       if (!existingAppt) {
-        await tx.appointment.create({
+        const seededAppointment = await tx.appointment.create({
           data: {
             patientId: patient.id,
             doctorId: doctor.id,
-            bookedById: patient.id,
+            bookedById: doctor.id,
             scheduledAt: new Date(now + appt.scheduledOffsetDays * dayMs),
             durationMinutes: appt.durationMinutes,
             reason: appt.reason,
             visitType: appt.visitType,
-            status: appt.status,
-            completedAt:
-              appt.status === 'COMPLETED'
-                ? new Date(now + appt.scheduledOffsetDays * dayMs + 1800000)
-                : null,
+            // Seed visits use the provisioned doctor's existing relationship.
+            // They must never pretend to be original patient consent requests.
+            status: 'CONFIRMED',
             notes: appt.notes,
             idempotencyKey: appt.idempotencyKey,
           },
         });
+        if (!['REQUESTED', 'CONFIRMED'].includes(appt.status)) {
+          await tx.appointment.update({
+            where: { id: seededAppointment.id },
+            data: {
+              status: appt.status,
+              completedAt: appt.status === 'COMPLETED'
+                ? new Date(now + appt.scheduledOffsetDays * dayMs + 1800000) : null,
+            },
+          });
+        }
       }
       stats.appointments++;
     }
@@ -1965,6 +1970,204 @@ async function seedSinglePatientClinicalData(
     stats.reminders++;
   });
 
+  // 14b. Deterministic Synthetic CGM Device & Readings (Patient 1 — patient owner context)
+  if (spec.key === 'patient1') {
+    await runScoped(prisma, patientCtx, async (tx) => {
+      if (
+        typeof (tx as any).cgmDeviceConnection?.findFirst !== 'function' ||
+        typeof (tx as any).cgmGlucoseReading?.count !== 'function'
+      ) {
+        return;
+      }
+
+      const existingCount = await tx.cgmGlucoseReading.count({
+        where: { patientId: patient.id },
+      });
+      if (existingCount >= 96) {
+        return;
+      }
+
+      let device = await tx.cgmDeviceConnection.findFirst({
+        where: { patientId: patient.id, provider: 'ABBOTT_LIBRE' },
+      });
+      if (!device) {
+        device = await tx.cgmDeviceConnection.create({
+          data: {
+            patientId: patient.id,
+            provider: 'ABBOTT_LIBRE',
+            connectionStatus: 'CONNECTED',
+            deviceName: 'FreeStyle Libre 3 Sensor [Synthetic Demo]',
+            deviceModel: 'Libre 3 (FSL-3-IND)',
+            serialNumber: 'SYN-L3-984210-2026',
+            lastSyncAt: new Date(now - 15 * 60 * 1000),
+            metadataJson: JSON.stringify({
+              isSynthetic: true,
+              syntheticLabel: SYNTHETIC_DEMO_BANNER,
+              sensorWarmupComplete: true,
+              sampleIntervalMinutes: 30,
+              firmwareVersion: '2.4.1',
+            }),
+          },
+        });
+      }
+
+      const halfHourMs = 30 * 60 * 1000;
+      const baseAnchor = Math.floor(now / halfHourMs) * halfHourMs;
+      const readingsBatch: Array<{
+        patientId: string;
+        deviceConnectionId: string;
+        glucoseValueMgDl: number;
+        glucoseValueMmolL: number;
+        unit: string;
+        trendArrow: string;
+        readingType: string;
+        loincCode: string;
+        observedAt: Date;
+        sourceTimezone: string;
+        isOutlier: boolean;
+        dataQualityStatus: string;
+        idempotencyKey: string;
+      }> = [];
+
+      // Seed 14 days of deterministic 2-hour synthetic CGM points (168 readings)
+      for (let slot = 14 * 12; slot >= 0; slot--) {
+        const observedAt = new Date(baseAnchor - slot * 2 * 60 * 60 * 1000);
+        const hour = observedAt.getUTCHours();
+        let baseline = 114;
+        let trend = 'FLAT';
+
+        if (hour >= 3 && hour <= 5) {
+          baseline = 146;
+          trend = 'FORTY_FIVE_UP';
+        } else if (hour >= 8 && hour <= 10) {
+          baseline = 158;
+          trend = 'FORTY_FIVE_DOWN';
+        } else if (hour >= 14 && hour <= 16) {
+          baseline = 149;
+          trend = 'FLAT';
+        } else if (hour >= 21 && hour <= 23) {
+          baseline = 94;
+          trend = 'FLAT';
+        }
+
+        const jitter = ((slot * 13) % 17) - 8;
+        const mgDl = Math.max(68, Math.min(220, baseline + jitter));
+        const mmol = Math.round((mgDl / 18.0182) * 10) / 10;
+
+        readingsBatch.push({
+          patientId: patient.id,
+          deviceConnectionId: device.id,
+          glucoseValueMgDl: mgDl,
+          glucoseValueMmolL: mmol,
+          unit: 'mg/dL',
+          trendArrow: trend,
+          readingType: 'INTERSTITIAL_CGM',
+          loincCode: '99504-3',
+          observedAt,
+          sourceTimezone: 'Asia/Kolkata',
+          isOutlier: false,
+          dataQualityStatus: 'VALID',
+          idempotencyKey: `staging_cgm_${patient.id}_${slot}`,
+        });
+      }
+
+      if (typeof tx.cgmGlucoseReading.createMany === 'function') {
+        await tx.cgmGlucoseReading.createMany({
+          data: readingsBatch,
+          skipDuplicates: true,
+        });
+      } else {
+        for (const row of readingsBatch) {
+          await tx.cgmGlucoseReading.upsert({
+            where: { idempotencyKey: row.idempotencyKey },
+            create: row,
+            update: {},
+          });
+        }
+      }
+    });
+  }
+
+  // 14c. Pending Governed AI Proposal awaiting Clinician Review (Patient 3 — patient owner context)
+  if (spec.key === 'patient3') {
+    await runScoped(prisma, patientCtx, async (tx) => {
+      if (
+        typeof (tx as any).agentPlan?.findFirst !== 'function' ||
+        typeof (tx as any).agentAction?.findFirst !== 'function'
+      ) {
+        stats.agentProposals++;
+        return;
+      }
+
+      const existingProposal = await tx.agentAction.findFirst({
+        where: {
+          toolName: 'tool_draft_care_proposal',
+          plan: { targetPatientId: patient.id },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (!existingProposal) {
+        const proposalExpiresAt = new Date(now + 7 * dayMs);
+        const proposalPlan = await tx.agentPlan.create({
+          data: {
+            userId: patient.id,
+            targetPatientId: patient.id,
+            userIntent: 'REVISE_CARE_PLAN',
+            explanation: `${SYNTHETIC_DEMO_BANNER}. Morning fasting observations averaged 73 mg/dL over recent checks with mild lightheadedness reported. Advisory proposal prepared for clinician review of fasting target bounds.`,
+            highestRiskTier: 'HIGH_RISK',
+            status: 'PENDING_CLINICIAN_APPROVAL',
+            version: 1,
+            actionCount: 1,
+            expiresAt: proposalExpiresAt,
+            actions: {
+              create: [
+                {
+                  toolName: 'tool_draft_care_proposal',
+                  parameters: JSON.stringify({
+                    proposalType: 'TARGET_GLUCOSE_RANGE_REVISION',
+                    title: 'Review Target Fasting Glucose Range for Sunita Sharma [Synthetic Demo C]',
+                    rationale: `${SYNTHETIC_DEMO_BANNER}. Recent fasting checks trending 72-76 mg/dL. Clinician review suggested before adjusting CarePlan fasting target from 80-130 to 90-140 mg/dL.`,
+                    proposedDetails: {
+                      currentFastingTarget: '80-130 mg/dL',
+                      suggestedFastingTarget: '90-140 mg/dL',
+                      advisoryNotice: 'Advisory proposal only — physician approval with rationale required.',
+                    },
+                  }),
+                  riskTier: 'HIGH_RISK',
+                  status: 'PENDING_CLINICIAN_APPROVAL',
+                  idempotencyKey: `staging_idemp_proposal_${patient.id}`,
+                  expiresAt: proposalExpiresAt,
+                },
+              ],
+            },
+          },
+          include: { actions: true },
+        });
+
+        if (typeof (tx as any).agentAuditRecord?.create === 'function') {
+          await tx.agentAuditRecord.create({
+            data: {
+              userId: patient.id,
+              riskTier: 'HIGH_RISK',
+              actionType: 'CLINICAL_CARE_PROPOSAL',
+              summary: `Synthetic governed advisory proposal drafted: Review Target Fasting Glucose Range for ${spec.profile.fullName}`,
+              approvalStatus: 'PENDING',
+              requiresClinicianApproval: true,
+              payload: JSON.stringify({
+                planId: proposalPlan.id,
+                actionId: proposalPlan.actions?.[0]?.id,
+                proposalType: 'TARGET_GLUCOSE_RANGE_REVISION',
+                syntheticBanner: SYNTHETIC_DEMO_BANNER,
+              }),
+            },
+          });
+        }
+      }
+      stats.agentProposals++;
+    });
+  }
+
   // 15. Record governed AuditLog entry for pilot dataset seeding using AUDIT_RECORDER + auditEventId claim
   if (typeof (prisma as any).auditLog?.create === 'function') {
     const auditEventId = crypto.randomUUID();
@@ -2009,6 +2212,127 @@ async function seedSinglePatientClinicalData(
  * - Never overwrites an already-provisioned doctor password unless rotatePasswords is explicit.
  * - Never writes secrets, JWTs, refresh tokens, passwords, or database URLs in logs or output.
  */
+async function ensureStagingPranavPatientAssignment(
+  prisma: PrismaClient,
+  doctor: { id: string },
+  options: StagingDemoSeedOptions,
+  isProdRuntime: boolean,
+  now: number,
+  stats: StagingSeedStats,
+): Promise<{ id: string; email: string; name: string; assignedToDoctor: boolean } | null> {
+  const rawPranavPassword = options.pranavPassword || process.env.DEMO_PRANAV_PASSWORD;
+  if (isProdRuntime && rawPranavPassword !== undefined && rawPranavPassword !== '' && !isStrongNonDefaultPassword(rawPranavPassword)) {
+    throw new Error(
+      `Deployed staging requires a strong, non-default password (min 12 chars) for patient (${PRANAV_PATIENT_EMAIL}).`,
+    );
+  }
+
+  let pranavUser = await runScoped(
+    prisma,
+    { isSystemWorker: true, workerScope: 'STAGING_BOOTSTRAP_WORKER' },
+    async (tx) => {
+      const existing = await tx.user.findUnique({
+        where: { email: PRANAV_PATIENT_EMAIL },
+      });
+      if (existing) {
+        const updateData: Record<string, any> = {};
+        if (existing.isClinician) updateData.isClinician = false;
+        if (!existing.isActive) {
+          updateData.isActive = true;
+          updateData.deactivatedAt = null;
+        }
+        if (options.rotatePasswords === true && rawPranavPassword) {
+          updateData.passwordHash = await bcrypt.hash(rawPranavPassword, 12);
+        }
+        if (Object.keys(updateData).length > 0) {
+          return tx.user.update({ where: { id: existing.id }, data: updateData });
+        }
+        return existing;
+      }
+
+      if (isProdRuntime && !rawPranavPassword) {
+        return null;
+      }
+
+      const passwordToUse = rawPranavPassword || DEFAULT_DEMO_PASSWORD;
+      const passwordHash = await bcrypt.hash(passwordToUse, 12);
+      return tx.user.create({
+        data: {
+          email: PRANAV_PATIENT_EMAIL,
+          passwordHash,
+          isSyntheticDemo: !isProdRuntime,
+          isClinician: false,
+          isActive: true,
+        },
+      });
+    },
+  );
+
+  if (!pranavUser) {
+    return null;
+  }
+
+  const profile = await runScoped(
+    prisma,
+    { userId: pranavUser.id, patientId: pranavUser.id, role: 'PATIENT' },
+    async (tx) => {
+      const existingProfile = await tx.patientProfile.findUnique({
+        where: { userId: pranavUser.id },
+      });
+      if (!existingProfile) {
+        return tx.patientProfile.create({
+          data: {
+            userId: pranavUser.id,
+            fullName: PRANAV_PATIENT_NAME,
+            diabetesType: 'TYPE_2_DIABETES',
+            primaryClinician: DEMO_DOCTOR_NAME,
+            knownAllergies: 'None documented',
+            targetFastingMin: 80,
+            targetFastingMax: 130,
+            targetPostMealMax: 180,
+          },
+        });
+      }
+
+      const currentName = (existingProfile.fullName || '').trim();
+      const shouldFixName =
+        !currentName ||
+        currentName === 'Patient' ||
+        currentName.toLowerCase() === 'pranav mirage';
+      const shouldFixClinician =
+        !existingProfile.primaryClinician || existingProfile.primaryClinician === 'Unassigned';
+
+      if (shouldFixName || shouldFixClinician) {
+        return tx.patientProfile.update({
+          where: { userId: pranavUser.id },
+          data: {
+            ...(shouldFixName ? { fullName: PRANAV_PATIENT_NAME } : {}),
+            ...(shouldFixClinician ? { primaryClinician: DEMO_DOCTOR_NAME } : {}),
+          },
+        });
+      }
+
+      return existingProfile;
+    },
+  );
+
+  await runScoped(
+    prisma,
+    { userId: doctor.id, patientId: pranavUser.id, role: 'DOCTOR', workerScope: 'STAGING_BOOTSTRAP_WORKER' },
+    async (tx) => {
+      await tx.$executeRaw`SELECT public.provision_staging_assignment(${doctor.id}, ${pranavUser.id})`;
+    },
+  );
+  stats.assignments++;
+
+  return {
+    id: pranavUser.id,
+    email: pranavUser.email,
+    name: profile.fullName,
+    assignedToDoctor: true,
+  };
+}
+
 export async function ensureStagingDemoDoctor(
   prisma: PrismaClient,
   options: StagingDemoSeedOptions = {},
@@ -2325,6 +2649,16 @@ export async function ensureStagingDemoDoctor(
     });
   }
 
+  // 7. Selectively & idempotently ensure Pranav Mirge (pmirge@aarogyadamu.com) profile & active assignment
+  const pranavPatient = await ensureStagingPranavPatientAssignment(
+    prisma,
+    doctor,
+    options,
+    isProdRuntime,
+    now,
+    stats,
+  );
+
   return {
     success: true,
     actionTaken,
@@ -2334,6 +2668,7 @@ export async function ensureStagingDemoDoctor(
     isActive: Boolean(doctor.isActive),
     hasPatientLink: stats.assignments >= 3,
     syntheticPatients,
+    pranavPatient,
     featureFlagsSummary: {
       readOnlyVerified: flagSummary.enabledCoreCount,
       agenticFlagsDisabled: flagSummary.agenticFlagsDisabled,

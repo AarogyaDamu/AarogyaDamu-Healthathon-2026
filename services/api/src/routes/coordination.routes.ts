@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { PRE_VISIT_QUESTIONNAIRE_QUESTIONS } from '@aarogyadamu/contracts';
 
@@ -190,6 +191,10 @@ function respondWithError(
   error: unknown,
   fallback: string,
 ) {
+  if ((error as any)?.meta?.code === '42501' || /code: "42501"/.test(String(error))) {
+    res.status(403).json({ error: 'This appointment operation is not authorized.' });
+    return;
+  }
   if (String(error).includes('APPOINTMENT_OVERLAP')) {
     res.status(409).json({ error: 'The doctor already has an overlapping appointment.' });
     return;
@@ -1052,17 +1057,11 @@ router.post('/appointments', async (req: Request, res: Response) => {
 
     // When a caregiver books for someone else, check their consent.
     if (!actor.isClinician && patientId !== actor.id) {
-      const allowed =
-        (await caregiverHasPermission(
-          patientId,
-          actor.email,
-          'VIEW_APPOINTMENTS',
-        )) ||
-        (await caregiverHasPermission(
+      const allowed = await caregiverHasPermission(
           patientId,
           actor.email,
           'MANAGE_CONSULTATIONS',
-        ));
+        );
 
       if (!allowed) {
         res.status(403).json({
@@ -1135,6 +1134,8 @@ router.post('/appointments', async (req: Request, res: Response) => {
 
     const status = actor.isClinician ? 'CONFIRMED' : 'REQUESTED';
     const durationMinutes = input.durationMinutes ?? 30;
+    updateTenantContext({ patientId });
+    const notificationDrafts: Prisma.CareNotificationCreateArgs[] = [];
 
     const created = await prisma.$transaction(async (tx) => {
       // 1. Serialize concurrent scheduling checks per clinician under READ COMMITTED
@@ -1201,30 +1202,12 @@ router.post('/appointments', async (req: Request, res: Response) => {
         include: appointmentInclude,
       });
 
-      if (!actor.isClinician) {
-        const assignment = await tx.doctorPatientAssignment.findUnique({
-          where: {
-            doctorId_patientId: { doctorId, patientId },
-          },
-        });
+      // PostgreSQL records immutable patient/caregiver provenance. An assignment
+      // is activated only by the target clinician's later confirmation trigger.
 
-        if (!assignment) {
-          await tx.doctorPatientAssignment.create({
-            data: { doctorId, patientId, status: 'PENDING' },
-          });
-        } else if (assignment.status === 'ENDED') {
-          await tx.doctorPatientAssignment.update({
-            where: { id: assignment.id },
-            data: {
-              status: 'PENDING',
-              endedAt: null,
-              activatedAt: null,
-            },
-          });
-        }
-      }
-
-      await tx.auditLog.create({
+      // No RETURNING: caregivers may append an actor-bound event without being
+      // granted access to the patient's audit history.
+      await tx.auditLog.createMany({
         data: {
           userId: patientId,
           actorId: actor.id,
@@ -1241,9 +1224,10 @@ router.post('/appointments', async (req: Request, res: Response) => {
         },
       });
 
-      // Dispatch Notifications
+      // Deliver after commit: catching a PostgreSQL error inside this transaction
+      // would still abort the booking while the HTTP handler returned success.
       if (!actor.isClinician) {
-        await tx.careNotification.create({
+        notificationDrafts.push({
           data: {
             userId: doctorId,
             patientId,
@@ -1254,10 +1238,10 @@ router.post('/appointments', async (req: Request, res: Response) => {
             message: `${patient.profile?.fullName || 'Patient'} requested a ${appointment.visitType} appointment on ${scheduledAt.toLocaleDateString()}.`,
             link: '/doctor/appointments',
           },
-        }).catch(() => {});
+        });
       }
 
-      await tx.careNotification.create({
+      notificationDrafts.push({
         data: {
           userId: patientId,
           patientId,
@@ -1270,10 +1254,14 @@ router.post('/appointments', async (req: Request, res: Response) => {
             : `Your appointment request with Dr. ${doctor.profile?.fullName || doctor.email} for ${scheduledAt.toLocaleDateString()} has been submitted.`,
           link: '/appointments',
         },
-      }).catch(() => {});
+      });
 
       return appointment;
     });
+
+    for (const notification of notificationDrafts) {
+      await prisma.careNotification.create(notification).catch(() => {});
+    }
 
     res.status(201).json({
       appointment: presentAppointment(created),
@@ -1396,17 +1384,11 @@ router.patch(
       } else {
         // Patient or caregiver
         if (appointment.patientId !== actor.id) {
-          const allowed =
-            (await caregiverHasPermission(
-              appointment.patientId,
-              actor.email,
-              'VIEW_APPOINTMENTS',
-            )) ||
-            (await caregiverHasPermission(
+          const allowed = await caregiverHasPermission(
               appointment.patientId,
               actor.email,
               'MANAGE_CONSULTATIONS',
-            ));
+            );
 
           if (!allowed) {
             res.status(403).json({
@@ -1506,27 +1488,7 @@ router.patch(
           include: appointmentInclude,
         });
 
-        if (status === 'CONFIRMED') {
-          await tx.doctorPatientAssignment.upsert({
-            where: {
-              doctorId_patientId: {
-                doctorId: appointment.doctorId,
-                patientId: appointment.patientId,
-              },
-            },
-            create: {
-              doctorId: appointment.doctorId,
-              patientId: appointment.patientId,
-              status: 'ACTIVE',
-              activatedAt: new Date(),
-            },
-            update: {
-              status: 'ACTIVE',
-              activatedAt: new Date(),
-              endedAt: null,
-            },
-          });
-        }
+        // Confirmation and verified relationship activation are atomic in PostgreSQL.
 
         return result;
       });

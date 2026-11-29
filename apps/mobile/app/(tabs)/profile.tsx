@@ -130,12 +130,13 @@ export default function ProfileScreen() {
   const { showToast } = useToast();
 
   const [loading, setLoading] = useState(true);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile>({
-    email: 'patient@aarogyadamu.in',
-    fullName: 'Pranav Mirage',
+    email: '',
+    fullName: 'Patient',
     diabetesType: 'TYPE_2',
     diagnosisYear: 2021,
-    primaryClinician: 'Dr. Sneha Kulkarni',
+    primaryClinician: 'Unassigned',
     knownAllergies: 'None documented',
     targetFastingMin: 80,
     targetFastingMax: 130,
@@ -167,7 +168,7 @@ export default function ProfileScreen() {
   const [editDiabetesType, setEditDiabetesType] = useState('TYPE_2');
   const [editDiagnosisYear, setEditDiagnosisYear] = useState('2021');
   const [editAllergies, setEditAllergies] = useState('None documented');
-  const [editClinician, setEditClinician] = useState('Dr. Sneha Kulkarni');
+  const [editClinician, setEditClinician] = useState('');
   const [editFastingMin, setEditFastingMin] = useState('80');
   const [editFastingMax, setEditFastingMax] = useState('130');
   const [editPostMealMax, setEditPostMealMax] = useState('180');
@@ -213,19 +214,25 @@ export default function ProfileScreen() {
   const [deletingAccount, setDeletingAccount] = useState(false);
 
   const loadProfileData = useCallback(async () => {
+    setProfileError(null);
     try {
-      // 1. Fetch Profile
+      // 1. Fetch Profile (and fallback to /auth/me for email when needed)
       try {
-        const res = await mobileApiFetch<{ profile?: any; user?: any }>('/profile');
+        const res = await mobileApiFetch<{ profile?: any; user?: { email?: string } }>('/profile');
+        let resolvedEmail = res?.user?.email;
+        if (!resolvedEmail) {
+          const meRes = await mobileApiFetch<{ user?: { email?: string } }>('/auth/me').catch(() => null);
+          resolvedEmail = meRes?.user?.email;
+        }
         if (res?.profile) {
           const p = res.profile;
           setProfile({
-            email: res.user?.email || 'patient@aarogyadamu.in',
+            email: resolvedEmail || 'Not available',
             fullName: p.fullName || 'Patient',
             dateOfBirth: p.dateOfBirth,
             diabetesType: p.diabetesType || 'TYPE_2',
             diagnosisYear: p.diagnosisYear || 2021,
-            primaryClinician: p.primaryClinician || 'Dr. Sneha Kulkarni',
+            primaryClinician: p.primaryClinician || 'Unassigned',
             knownAllergies: p.knownAllergies || 'None documented',
             targetFastingMin: p.targetFastingMin || 80,
             targetFastingMax: p.targetFastingMax || 130,
@@ -242,10 +249,16 @@ export default function ProfileScreen() {
           setEditDiabetesType(p.diabetesType || 'TYPE_2');
           setEditDiagnosisYear(String(p.diagnosisYear || 2021));
           setEditAllergies(p.knownAllergies || 'None documented');
-          setEditClinician(p.primaryClinician || 'Dr. Sneha Kulkarni');
+          setEditClinician(p.primaryClinician || '');
+        } else if (resolvedEmail) {
+          setProfile((prev) => ({ ...prev, email: resolvedEmail }));
         }
-      } catch {
-        // Fallback profile
+      } catch (err) {
+        const meRes = await mobileApiFetch<{ user?: { email?: string } }>('/auth/me').catch(() => null);
+        if (meRes?.user?.email) {
+          setProfile((prev) => ({ ...prev, email: meRes.user?.email || prev.email }));
+        }
+        setProfileError(err instanceof Error ? err.message : 'Unable to load profile details.');
       }
 
       // 2. Fetch Caregivers
@@ -581,6 +594,16 @@ export default function ProfileScreen() {
           </View>
         ) : (
           <>
+            {profileError ? (
+              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: theme.radius.md, padding: 12, marginBottom: 12, gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: '#991B1B' }}>
+                  Unable to refresh full profile: {profileError}
+                </Text>
+                <TouchableOpacity onPress={() => void loadProfileData()} style={{ alignSelf: 'flex-start' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#B91C1C', textDecorationLine: 'underline' }}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
             {/* PERSONAL INFORMATION */}
             <View style={styles.sectionCard}>
               <View style={styles.sectionHeaderRow}>
@@ -652,7 +675,7 @@ export default function ProfileScreen() {
                 </View>
                 <View style={styles.infoRow}>
                   <Text style={styles.infoLabel}>Primary Endocrinologist</Text>
-                  <Text style={styles.infoValue}>{profile.primaryClinician || 'Dr. Sneha Kulkarni'}</Text>
+                  <Text style={styles.infoValue}>{profile.primaryClinician || 'Unassigned'}</Text>
                 </View>
                 <View style={styles.infoRow}>
                   <Text style={styles.infoLabel}>Target Fasting Range</Text>
@@ -988,7 +1011,7 @@ export default function ProfileScreen() {
                 style={styles.textInput}
                 value={editFullName}
                 onChangeText={setEditFullName}
-                placeholder="e.g. Pranav Mirage"
+                placeholder="e.g. Full Name"
               />
             </View>
 
@@ -1050,7 +1073,7 @@ export default function ProfileScreen() {
                 style={styles.textInput}
                 value={editClinician}
                 onChangeText={setEditClinician}
-                placeholder="Dr. Sneha Kulkarni"
+                placeholder="e.g. Assigned Clinician"
               />
             </View>
 
@@ -1124,7 +1147,7 @@ export default function ProfileScreen() {
                   style={styles.textInput}
                   value={cgName}
                   onChangeText={setCgName}
-                  placeholder="e.g. Maya Mirage"
+                  placeholder="e.g. Family Caregiver"
                 />
               </View>
 

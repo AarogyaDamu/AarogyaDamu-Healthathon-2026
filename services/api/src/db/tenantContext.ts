@@ -14,6 +14,9 @@ function getRlsContextSecret(): string {
   ) {
     return env.RLS_CONTEXT_SECRET;
   }
+  if (process.env.NODE_ENV === 'production' || ['staging', 'production'].includes(process.env.APP_ENV || '')) {
+    throw new Error('A non-default RLS_CONTEXT_SECRET is required in hosted environments.');
+  }
   return 'aarogya_rls_signing_secret_super_secure_2026_production_key_minimum_32_chars';
 }
 
@@ -113,6 +116,11 @@ export async function setPostgresLocalContext(
   tx: Prisma.TransactionClient,
   ctx: TenantDatabaseContext
 ): Promise<void> {
+  for (const value of [ctx.userId, ctx.role, ctx.practiceId, ctx.patientId]) {
+    if (value !== undefined && (typeof value !== 'string' || /[|\r\n\0]/.test(value))) {
+      throw new Error('Invalid database context claim format.');
+    }
+  }
   const meta = await (tx as any).$queryRawUnsafe(
     `SELECT pg_current_xact_id()::text as xid, pg_backend_pid() as pid`
   );
@@ -149,27 +157,27 @@ export async function setPostgresLocalContext(
   const payload = `v2|${ctx.practiceId || ''}|${ctx.userId || ''}|${ctx.role || ''}|${ctx.patientId || ''}|${workerVal}|${now}|${exp}|${xid}|${pid}|${auditEventVal}`;
   const signature = crypto.createHmac('sha256', getRlsContextSecret()).update(payload).digest('hex');
 
-  await tx.$executeRawUnsafe(`SELECT set_config('app.context_payload', $1, true)`, payload);
-  await tx.$executeRawUnsafe(`SELECT set_config('app.context_signature', $1, true)`, signature);
-
-  if (ctx.userId) {
-    await tx.$executeRawUnsafe(`SELECT set_config('app.current_user_id', $1, true)`, ctx.userId);
-  }
-  if (ctx.role) {
-    await tx.$executeRawUnsafe(`SELECT set_config('app.current_role', $1, true)`, ctx.role);
-  }
-  if (ctx.practiceId) {
-    await tx.$executeRawUnsafe(`SELECT set_config('app.current_practice_id', $1, true)`, ctx.practiceId);
-  }
-  if (ctx.patientId) {
-    await tx.$executeRawUnsafe(`SELECT set_config('app.current_patient_id', $1, true)`, ctx.patientId);
-  }
-  if (workerVal !== 'false') {
-    await tx.$executeRawUnsafe(`SELECT set_config('app.is_system_worker', $1, true)`, workerVal);
-  }
-  if (auditEventVal) {
-    await tx.$executeRawUnsafe(`SELECT set_config('app.current_audit_event_id', $1, true)`, auditEventVal);
-  }
+  // Bind all transaction-local RLS GUCs in a single SQL round-trip while preserving
+  // exact NULL semantics (omitting set_config when a claim is absent).
+  await tx.$executeRawUnsafe(
+    `SELECT
+      set_config('app.context_payload', $1, true),
+      set_config('app.context_signature', $2, true),
+      CASE WHEN $3::text IS NOT NULL THEN set_config('app.current_user_id', $3, true) END,
+      CASE WHEN $4::text IS NOT NULL THEN set_config('app.current_role', $4, true) END,
+      CASE WHEN $5::text IS NOT NULL THEN set_config('app.current_practice_id', $5, true) END,
+      CASE WHEN $6::text IS NOT NULL THEN set_config('app.current_patient_id', $6, true) END,
+      CASE WHEN $7::text IS NOT NULL THEN set_config('app.is_system_worker', $7, true) END,
+      CASE WHEN $8::text IS NOT NULL THEN set_config('app.current_audit_event_id', $8, true) END`,
+    payload,
+    signature,
+    ctx.userId || null,
+    ctx.role || null,
+    ctx.practiceId || null,
+    ctx.patientId || null,
+    workerVal !== 'false' ? workerVal : null,
+    auditEventVal || null,
+  );
 }
 
 /**

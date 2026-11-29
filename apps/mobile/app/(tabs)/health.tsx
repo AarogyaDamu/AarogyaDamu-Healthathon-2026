@@ -174,6 +174,7 @@ export default function HealthVaultScreen() {
 
   // Tab 4: Medical Reports State
   const [reports, setReports] = useState<MedicalDoc[]>([]);
+  const [reportsError, setReportsError] = useState<string | null>(null);
   const [documentCapabilities, setDocumentCapabilities] = useState<{
     persistentStorageAvailable: boolean;
     temporaryOcrAvailable: boolean;
@@ -234,34 +235,19 @@ export default function HealthVaultScreen() {
 
   const loadVaultData = useCallback(async () => {
     try {
-      const activeRole = await getSelectedMobileRole();
-      if (activeRole) setRole(activeRole);
-
-      // Load Observations (Sugar)
-      try {
-        const obsRes = await mobileApiFetch<{ observations: ObservationRecord[] }>('/observations?limit=50');
-        if (obsRes?.observations) {
-          setObservations(obsRes.observations);
-          await setCachedObservations(obsRes.observations);
-        }
-      } catch {
-        const cached = await getCachedObservations();
-        if (cached && cached.length > 0) setObservations(cached as ObservationRecord[]);
-      }
-
-      await loadMedicationData();
-
-      // Load Lifestyle
-      try {
-        const lifeRes = await mobileApiFetch<{ records: LifestyleEntry[] }>('/lifestyle');
-        if (lifeRes?.records) setLifestyleEntries(lifeRes.records);
-      } catch {
-        // Lifestyle fetch fallback
-      }
-
-      // Load Medical Reports
-      try {
-        const docRes = await mobileApiFetch<{
+      const [
+        roleResult,
+        obsResult,
+        _medResult,
+        lifestyleResult,
+        docsResult,
+        timelineResult,
+      ] = await Promise.allSettled([
+        getSelectedMobileRole(),
+        mobileApiFetch<{ observations: ObservationRecord[] }>('/observations?limit=50'),
+        loadMedicationData(),
+        mobileApiFetch<{ records: LifestyleEntry[] }>('/lifestyle'),
+        mobileApiFetch<{
           documents: MedicalDoc[];
           capabilities?: {
             persistentStorageAvailable: boolean;
@@ -269,19 +255,36 @@ export default function HealthVaultScreen() {
             ocrProvider: string;
             ocrConfigured: boolean;
           };
-        }>('/documents');
-        if (docRes?.documents) setReports(docRes.documents);
-        if (docRes?.capabilities) setDocumentCapabilities(docRes.capabilities);
-      } catch {
-        // Doc fetch fallback
+        }>('/documents'),
+        mobileApiFetch<{ events: TimelineEvent[] }>('/timeline'),
+      ]);
+
+      if (roleResult.status === 'fulfilled' && roleResult.value) {
+        setRole(roleResult.value);
       }
 
-      // Load Timeline
-      try {
-        const timeRes = await mobileApiFetch<{ events: TimelineEvent[] }>('/timeline');
-        if (timeRes?.events) setTimelineEvents(timeRes.events);
-      } catch {
-        // Timeline fetch fallback
+      if (obsResult.status === 'fulfilled' && obsResult.value?.observations) {
+        setObservations(obsResult.value.observations);
+        await setCachedObservations(obsResult.value.observations);
+      } else {
+        const cached = await getCachedObservations();
+        if (cached && cached.length > 0) setObservations(cached as ObservationRecord[]);
+      }
+
+      if (lifestyleResult.status === 'fulfilled' && lifestyleResult.value?.records) {
+        setLifestyleEntries(lifestyleResult.value.records);
+      }
+
+      if (docsResult.status === 'fulfilled' && docsResult.value) {
+        setReportsError(null);
+        if (docsResult.value.documents) setReports(docsResult.value.documents);
+        if (docsResult.value.capabilities) setDocumentCapabilities(docsResult.value.capabilities);
+      } else if (docsResult.status === 'rejected') {
+        setReportsError(getRequestErrorMessage(docsResult.reason));
+      }
+
+      if (timelineResult.status === 'fulfilled' && timelineResult.value?.events) {
+        setTimelineEvents(timelineResult.value.events);
       }
     } finally {
       setLoading(false);
@@ -984,9 +987,7 @@ export default function HealthVaultScreen() {
                 >
                   <FileUp color={theme.colors.white} size={20} />
                   <Text style={styles.primaryActionBtnText}>
-                    {documentCapabilities && !documentCapabilities.persistentStorageAvailable
-                      ? 'Scan Report (Temp Sarvam OCR)'
-                      : 'Upload Report Photo or PDF'}
+                    Upload Report
                   </Text>
                 </TouchableOpacity>
 
@@ -1027,7 +1028,22 @@ export default function HealthVaultScreen() {
                   {abhaSummary ? <View style={styles.abhaSummaryDetail}><Text style={styles.abhaSummaryText}>Health summary: {abhaSummary.patient?.fullName || 'Synthetic Demo Patient'}</Text><Text style={styles.abhaSummaryDetailText}>Recent readings: {(abhaSummary.observations || []).slice(0, 2).map((item: any) => `${item.type.replace(/_/g, ' ')} ${item.numericValue} ${item.unit}`).join(' · ') || 'None'}</Text><Text style={styles.abhaSummaryDetailText}>Active medicines: {(abhaSummary.medications || []).slice(0, 2).map((item: any) => item.medicationName || item.medicineName).join(' · ') || 'None'}</Text></View> : null}
                 </View>
 
-                <Text style={styles.sectionHeaderTitle}>Lab Reports & Diagnostics ({reports.length})</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={styles.sectionHeaderTitle}>Lab Reports & Diagnostics ({reports.length})</Text>
+                  <TouchableOpacity onPress={() => void loadVaultData()}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: theme.colors.primary }}>Refresh</Text>
+                  </TouchableOpacity>
+                </View>
+                {reportsError ? (
+                  <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: theme.radius.md, padding: 10, gap: 4 }}>
+                    <Text style={{ fontSize: 12, color: '#991B1B', fontWeight: '600' }}>
+                      Could not load medical reports: {reportsError}
+                    </Text>
+                    <TouchableOpacity onPress={() => void loadVaultData()} style={{ alignSelf: 'flex-start' }}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#B91C1C', textDecorationLine: 'underline' }}>Retry</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
                 {reports.length > 0 ? (
                   reports.map((doc) => (
                     <View key={doc.id} style={styles.reportCard}>
@@ -1036,6 +1052,7 @@ export default function HealthVaultScreen() {
                       </View>
                       <View style={{ flex: 1, gap: 4 }}>
                         <Text style={styles.reportTitle}>{doc.title}</Text>
+                        <Text selectable style={{ fontSize: 10, color: '#64748B' }}>Report reference: {doc.id}</Text>
                         {doc.issuingFacility ? <Text style={styles.reportFacility}>{doc.issuingFacility}</Text> : null}
                         <Text style={styles.reportDate}>
                           Uploaded: {new Date(doc.reportDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
@@ -1083,7 +1100,7 @@ export default function HealthVaultScreen() {
                                 ? 'Doctor: Reviewed'
                                 : (doc.doctorReviewStatus === 'NEEDS_ATTENTION' || doc.extractedData?.doctorReviewStatus === 'NEEDS_ATTENTION')
                                 ? 'Doctor: Needs Attention'
-                                : 'Doctor: Review Pending'}
+                                : 'Pending doctor review'}
                             </Text>
                           </View>
                         </View>
@@ -1407,6 +1424,15 @@ export default function HealthVaultScreen() {
                 </View>
                 <Text style={styles.reviewHelperText}>Compare this extracted text with the original file before relying on it. OCR is a reading aid, not a diagnosis.</Text>
               </ScrollView>
+            ) : selectedReportForReview?.hasOriginalFile === false ? (
+              <View style={{ padding: 20, gap: 10, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={{ fontSize: 14, fontWeight: '700', color: theme.colors.text, textAlign: 'center' }}>
+                  Original binary file is not stored
+                </Text>
+                <Text style={{ fontSize: 12, color: theme.colors.textMuted, textAlign: 'center', lineHeight: 18 }}>
+                  This report was processed via temporary in-memory OCR and the original binary file was scrubbed. Review the extracted OCR summary and lab values in the OCR review tab.
+                </Text>
+              </View>
             ) : (
               selectedReportForReview && reportPreviewToken ? (
                 <View style={styles.reportSourceFrame}>

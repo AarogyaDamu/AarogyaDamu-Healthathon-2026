@@ -3,60 +3,128 @@ import { z } from 'zod';
 import { requireAuth, AuthenticatedRequest, AuthTokenPayload } from '../middleware/auth';
 import { updateTenantContext } from '../db/tenantContext';
 import { prisma } from '../db/prisma';
+import {
+  AuthorizationError,
+  RequiredPermission,
+  resolvePatientContext,
+} from '../permissions/evaluator';
 import { CgmService } from '../services/cgmService';
 import {
   ConnectCgmDeviceInputSchema,
-  CgmTargetSettingsSchema,
 } from '@aarogyadamu/contracts';
 
 const router = Router();
 router.use(requireAuth);
 
+class BadRequestError extends Error {
+  status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'BadRequestError';
+  }
+}
+
 function getActor(req: Request): AuthTokenPayload {
   const user = (req as AuthenticatedRequest).user;
-  if (!user) throw new Error('Authentication required');
+  if (!user) {
+    const err = new Error('Authentication required');
+    (err as any).status = 401;
+    throw err;
+  }
   return user;
 }
 
-async function resolveTargetPatientId(req: Request, targetId?: string): Promise<string> {
-  const actor = getActor(req);
-  if (!actor) throw new Error('Authentication required');
+function getCgmErrorStatus(err: unknown): number {
+  if (err instanceof z.ZodError) return 400;
+  if (err && typeof err === 'object') {
+    const status = (err as any).status ?? (err as any).statusCode;
+    if (typeof status === 'number') return status;
+  }
+  const msg = String((err as any)?.message || '');
+  if (
+    msg.includes('Forbidden') ||
+    msg.includes('Access denied') ||
+    msg.includes('Unauthorized') ||
+    msg.includes('lacks specific permission') ||
+    msg.includes('not assigned') ||
+    msg.includes('not actively assigned')
+  ) {
+    return 403;
+  }
+  if (msg.includes('Authentication required') || msg.includes('jwt') || msg.includes('token')) {
+    return 401;
+  }
+  return 400;
+}
 
-  if (!actor.isClinician) {
-    return actor.id;
+function extractRequestedTargetPatientId(req: Request, explicitTargetId?: unknown): string | undefined {
+  if (Array.isArray(req.query.patientId) || Array.isArray(req.headers['x-target-patient-id'])) {
+    throw new BadRequestError('Multiple target patient identifiers are not permitted');
   }
 
-  // If clinician, targetId must be an active assigned patient
-  const patientId = targetId || (req.query.patientId as string) || (req.headers['x-target-patient-id'] as string);
-  if (!patientId) {
-    throw new Error('Patient ID is required for clinician request');
+  const explicit = typeof explicitTargetId === 'string' ? explicitTargetId.trim() : '';
+  const fromQuery = typeof req.query.patientId === 'string' ? req.query.patientId.trim() : '';
+  const fromHeader =
+    typeof req.headers['x-target-patient-id'] === 'string'
+      ? req.headers['x-target-patient-id'].trim()
+      : '';
+
+  const provided = [explicit, fromQuery, fromHeader].filter(Boolean);
+  if (new Set(provided).size > 1) {
+    throw new BadRequestError('Conflicting target patient identifiers');
+  }
+
+  return provided[0] || undefined;
+}
+
+async function resolveTargetPatientId(
+  req: Request,
+  explicitTargetId?: unknown,
+  permission: RequiredPermission = 'VIEW_OBSERVATIONS',
+): Promise<string> {
+  const actor = getActor(req);
+  const requestedPatientId = extractRequestedTargetPatientId(req, explicitTargetId);
+
+  if (actor.isClinician && !requestedPatientId) {
+    throw new BadRequestError('Patient ID is required for clinician request');
+  }
+
+  if (requestedPatientId) {
+    req.headers['x-target-patient-id'] = requestedPatientId;
+  } else {
+    delete req.headers['x-target-patient-id'];
+  }
+
+  const { effectivePatientId } = await resolvePatientContext(req, permission);
+  return effectivePatientId;
+}
+
+async function resolveWriteTargetPatientId(req: Request, explicitTargetId?: unknown): Promise<string> {
+  const actor = getActor(req);
+  const patientId = await resolveTargetPatientId(req, explicitTargetId, 'MANAGE_OBSERVATIONS');
+
+  if (patientId === actor.id) {
+    return patientId;
+  }
+
+  if (!actor.isClinician) {
+    throw new AuthorizationError('Forbidden: Caregivers cannot modify patient CGM connections or readings');
   }
 
   const assignment = await prisma.doctorPatientAssignment.findFirst({
     where: { doctorId: actor.id, patientId, status: 'ACTIVE' },
   });
-
   if (!assignment) {
-    // Also check practice membership
-    const practiceDoctors = await prisma.practiceMembership.findMany({
-      where: { userId: actor.id, isActive: true },
-    });
-    if (practiceDoctors.length === 0) {
-      throw new Error('Forbidden: Clinician is not assigned to this patient');
-    }
+    throw new AuthorizationError('Forbidden: Clinician is not assigned to this patient');
   }
 
   return patientId;
 }
 
-// 1. GET /api/cgm/devices
+// 1. GET /api/cgm/devices (strictly read-only; no implicit demo seeding)
 router.get('/devices', async (req: Request, res: Response) => {
   try {
-    const patientId = await resolveTargetPatientId(req);
-    updateTenantContext({ patientId });
-
-    // Seed demo data if this is the first visit for demo
-    await CgmService.seedDemoCgmDataIfEmpty(patientId);
+    const patientId = await resolveTargetPatientId(req, undefined, 'VIEW_OBSERVATIONS');
 
     const devices = await prisma.cgmDeviceConnection.findMany({
       where: { patientId },
@@ -65,14 +133,14 @@ router.get('/devices', async (req: Request, res: Response) => {
 
     res.json({ success: true, devices });
   } catch (err: any) {
-    res.status(err.message.includes('Forbidden') ? 403 : 400).json({ error: err.message });
+    res.status(getCgmErrorStatus(err)).json({ error: err.message });
   }
 });
 
 // 2. POST /api/cgm/devices/connect
 router.post('/devices/connect', async (req: Request, res: Response) => {
   try {
-    const patientId = await resolveTargetPatientId(req);
+    const patientId = await resolveWriteTargetPatientId(req, req.body?.patientId);
     updateTenantContext({ patientId });
 
     const input = ConnectCgmDeviceInputSchema.parse(req.body);
@@ -95,7 +163,7 @@ router.post('/devices/connect', async (req: Request, res: Response) => {
 
     res.status(201).json({ success: true, device });
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    res.status(getCgmErrorStatus(err)).json({ error: err.message });
   }
 });
 
@@ -111,10 +179,22 @@ router.post('/devices/:id/disconnect', async (req: Request, res: Response) => {
       return;
     }
 
-    if (device.patientId !== actor.id && !actor.isClinician) {
-      res.status(403).json({ error: 'Unauthorized to modify this device connection' });
-      return;
+    if (device.patientId !== actor.id) {
+      if (!actor.isClinician) {
+        res.status(403).json({ error: 'Unauthorized to modify this device connection' });
+        return;
+      }
+
+      const assignment = await prisma.doctorPatientAssignment.findFirst({
+        where: { doctorId: actor.id, patientId: device.patientId, status: 'ACTIVE' },
+      });
+      if (!assignment) {
+        res.status(403).json({ error: 'Forbidden: Clinician is not assigned to this patient' });
+        return;
+      }
     }
+
+    updateTenantContext({ patientId: device.patientId });
 
     const updated = await prisma.cgmDeviceConnection.update({
       where: { id },
@@ -126,7 +206,7 @@ router.post('/devices/:id/disconnect', async (req: Request, res: Response) => {
 
     res.json({ success: true, device: updated });
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    res.status(getCgmErrorStatus(err)).json({ error: err.message });
   }
 });
 
@@ -138,7 +218,7 @@ const uploadCsvSchema = z.object({
 
 router.post('/upload-csv', async (req: Request, res: Response) => {
   try {
-    const patientId = await resolveTargetPatientId(req);
+    const patientId = await resolveWriteTargetPatientId(req, req.body?.patientId);
     updateTenantContext({ patientId });
 
     const { csvContent, deviceConnectionId } = uploadCsvSchema.parse(req.body);
@@ -165,17 +245,14 @@ router.post('/upload-csv', async (req: Request, res: Response) => {
       result,
     });
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    res.status(getCgmErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// 5. GET /api/cgm/readings
+// 5. GET /api/cgm/readings (strictly read-only; no implicit demo seeding)
 router.get('/readings', async (req: Request, res: Response) => {
   try {
-    const patientId = await resolveTargetPatientId(req);
-    updateTenantContext({ patientId });
-
-    await CgmService.seedDemoCgmDataIfEmpty(patientId);
+    const patientId = await resolveTargetPatientId(req, undefined, 'VIEW_OBSERVATIONS');
 
     const timeframe = (req.query.timeframe as string) || '14d';
     let days = 14;
@@ -211,17 +288,14 @@ router.get('/readings', async (req: Request, res: Response) => {
       })),
     });
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    res.status(getCgmErrorStatus(err)).json({ error: err.message });
   }
 });
 
-// 6. GET /api/cgm/metrics
+// 6. GET /api/cgm/metrics (strictly read-only; no implicit demo seeding)
 router.get('/metrics', async (req: Request, res: Response) => {
   try {
-    const patientId = await resolveTargetPatientId(req);
-    updateTenantContext({ patientId });
-
-    await CgmService.seedDemoCgmDataIfEmpty(patientId);
+    const patientId = await resolveTargetPatientId(req, undefined, 'VIEW_OBSERVATIONS');
 
     const timeframe = (req.query.timeframe as any) || '14d';
     const targetType = (req.query.targetType as any) || 'STANDARD_T2D';
@@ -232,15 +306,14 @@ router.get('/metrics', async (req: Request, res: Response) => {
 
     res.json({ success: true, metrics });
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    res.status(getCgmErrorStatus(err)).json({ error: err.message });
   }
 });
 
 // 7. GET /api/cgm/fhir/observations
 router.get('/fhir/observations', async (req: Request, res: Response) => {
   try {
-    const patientId = await resolveTargetPatientId(req);
-    updateTenantContext({ patientId });
+    const patientId = await resolveTargetPatientId(req, undefined, 'VIEW_OBSERVATIONS');
 
     const limit = Math.min(100, parseInt((req.query.limit as string) || '50', 10));
 
@@ -262,7 +335,7 @@ router.get('/fhir/observations', async (req: Request, res: Response) => {
 
     res.json(bundle);
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    res.status(getCgmErrorStatus(err)).json({ error: err.message });
   }
 });
 

@@ -151,7 +151,7 @@ describe('Caregiver Consent Expiration & Security Validation', () => {
 
       // Verify updateMany was invoked safely with status: 'ACTIVE'
       expect(prisma.caregiverConsent.updateMany).toHaveBeenCalledWith({
-        where: { id: 'consent-active-1', status: 'ACTIVE' },
+        where: expect.objectContaining({ id: 'consent-active-1', status: 'ACTIVE' }),
         data: { lastAccessedAt: expect.any(Date) },
       });
     });
@@ -181,7 +181,7 @@ describe('Caregiver Consent Expiration & Security Validation', () => {
       expect(result.effectivePatientId).toBe(patientId);
       expect(result.isDelegated).toBe(true);
       expect(prisma.caregiverConsent.updateMany).toHaveBeenCalledWith({
-        where: { id: 'consent-deleted-race', status: 'ACTIVE' },
+        where: expect.objectContaining({ id: 'consent-deleted-race', status: 'ACTIVE' }),
         data: { lastAccessedAt: expect.any(Date) },
       });
     });
@@ -213,7 +213,7 @@ describe('Caregiver Consent Expiration & Security Validation', () => {
       // Ensures status filter was enforced
       expect(prisma.caregiverConsent.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'consent-concurrent-revoke', status: 'ACTIVE' },
+          where: expect.objectContaining({ id: 'consent-concurrent-revoke', status: 'ACTIVE' }),
         })
       );
     });

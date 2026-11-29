@@ -7,6 +7,94 @@ const REFRESH_TOKEN_KEY = 'aarogyadamu_mobile_refresh_token';
 const ONBOARDING_KEY = 'aarogyadamu_mobile_onboarding_completed';
 const SELECTED_ROLE_KEY = 'aarogyadamu_mobile_selected_role';
 
+export const MOBILE_STANDARD_TIMEOUT_MS = 25000;
+export const MOBILE_COLD_START_TIMEOUT_MS = 65000;
+export const MOBILE_LONG_RUNNING_TIMEOUT_MS = 65000;
+const SLOW_REQUEST_NOTICE_MS = 2500;
+
+let mobileSessionEpoch = 0;
+
+export function getMobileSessionEpoch(): number {
+  return mobileSessionEpoch;
+}
+
+export class MobileApiError extends Error {
+  status: number;
+  retryAfterSeconds?: number;
+  requestId?: string;
+  errorCode?: string;
+
+  constructor(
+    status: number,
+    message: string,
+    extra: { retryAfterSeconds?: number; requestId?: string; errorCode?: string } = {},
+  ) {
+    super(message);
+    this.name = 'MobileApiError';
+    this.status = status;
+    this.retryAfterSeconds = extra.retryAfterSeconds;
+    this.requestId = extra.requestId;
+    this.errorCode = extra.errorCode;
+  }
+}
+
+export function extractRetryAfterSeconds(
+  headers?: { get?: (name: string) => string | null } | null,
+  body?: Record<string, unknown> | null,
+): number | undefined {
+  const bodySeconds = body?.retryAfterSeconds;
+  if (typeof bodySeconds === 'number' && Number.isFinite(bodySeconds) && bodySeconds > 0) {
+    return Math.ceil(bodySeconds);
+  }
+  const retryAfter = headers?.get?.('Retry-After') || headers?.get?.('retry-after');
+  if (retryAfter) {
+    const num = Number(retryAfter);
+    if (Number.isFinite(num) && num > 0) {
+      return Math.ceil(num);
+    }
+    const parsedDate = Date.parse(retryAfter);
+    if (!Number.isNaN(parsedDate)) {
+      const diff = Math.ceil((parsedDate - Date.now()) / 1000);
+      if (diff > 0) return diff;
+    }
+  }
+  const rateLimitReset = headers?.get?.('RateLimit-Reset') || headers?.get?.('ratelimit-reset');
+  if (rateLimitReset) {
+    const num = Number(rateLimitReset);
+    if (Number.isFinite(num) && num > 0) {
+      if (num > 1_000_000_000) {
+        const diff = Math.ceil(num - Date.now() / 1000);
+        return diff > 0 ? diff : undefined;
+      }
+      return Math.ceil(num);
+    }
+  }
+  return undefined;
+}
+
+export function resolveMobileTimeoutMs(path: string, explicitTimeoutMs?: number): number {
+  if (typeof explicitTimeoutMs === 'number' && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs;
+  }
+  const normalized = path.toLowerCase();
+  if (normalized.includes('/recordings') || normalized.includes('/upload')) {
+    return MOBILE_LONG_RUNNING_TIMEOUT_MS;
+  }
+  if (
+    normalized.includes('/auth/login') ||
+    normalized.includes('/auth/register') ||
+    normalized.includes('/auth/refresh') ||
+    normalized.includes('/coordination/context')
+  ) {
+    return MOBILE_COLD_START_TIMEOUT_MS;
+  }
+  return MOBILE_STANDARD_TIMEOUT_MS;
+}
+
+function generateMobileRequestId(): string {
+  return `dc-mob-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Authentication token storage                                               */
 /* -------------------------------------------------------------------------- */
@@ -20,6 +108,8 @@ export async function saveMobileToken(token: string, refreshToken?: string): Pro
   if (refreshToken !== undefined && !refreshToken.trim()) {
     throw new Error('Cannot store an empty refresh token.');
   }
+
+  mobileSessionEpoch += 1;
 
   if (Platform.OS === 'web') {
     if (typeof localStorage === 'undefined') {
@@ -38,6 +128,7 @@ export async function saveMobileToken(token: string, refreshToken?: string): Pro
 }
 
 export async function clearMobileToken(): Promise<void> {
+  mobileSessionEpoch += 1;
   if (Platform.OS === 'web') {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(TOKEN_KEY);
@@ -219,6 +310,7 @@ export function resolveApiBaseUrl(rawUrl?: string): string {
 
 export interface MobileApiFetchOptions extends RequestInit {
   timeoutMs?: number;
+  onSlowRequest?: () => void;
 }
 
 interface RefreshSessionResponse {
@@ -236,7 +328,7 @@ async function rotateMobileRefreshToken(): Promise<RefreshSessionResponse | null
     if (!refreshToken) return null;
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), MOBILE_COLD_START_TIMEOUT_MS);
     let response: Response;
     try {
       const headers = new Headers({
@@ -272,7 +364,8 @@ async function rotateMobileRefreshToken(): Promise<RefreshSessionResponse | null
  * Makes an authenticated request to the AarogyaDamu API.
  *
  * Automatically resolves 10.0.2.2 on Android emulators when localhost is configured.
- * Implements standard 15-second request timeouts (60s for long-running audio uploads).
+ * Uses extended cold-start timeout (65s) for authentication/session hydration so
+ * hosted free-tier sleep recovery completes without premature 15s aborts.
  */
 async function mobileApiFetchInternal<T = unknown>(
   path: string,
@@ -287,10 +380,15 @@ async function mobileApiFetchInternal<T = unknown>(
 
   const normalizedPath = path.trim().replace(/^\/?api(\/|$)/i, '').replace(/^\/+/, '');
   const url = `${baseUrl}/${normalizedPath}`;
-  const headers = new Headers(init.headers);
+  const { timeoutMs: explicitTimeoutMs, onSlowRequest, ...fetchInit } = init;
+  const headers = new Headers(fetchInit.headers);
+  const requestId = headers.get('X-Request-Id') || generateMobileRequestId();
 
   if (!headers.has('Accept')) {
     headers.set('Accept', 'application/json');
+  }
+  if (!headers.has('X-Request-Id')) {
+    headers.set('X-Request-Id', requestId);
   }
   if (!headers.has('X-Aarogyadamu-Environment')) {
     headers.set(
@@ -299,7 +397,7 @@ async function mobileApiFetchInternal<T = unknown>(
     );
   }
 
-  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+  if (typeof fetchInit.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
@@ -309,12 +407,12 @@ async function mobileApiFetchInternal<T = unknown>(
             headers.set('Authorization', 'Bearer ' + token);
   }
 
-  const isLongRunning = path.includes('/recordings') || path.includes('/upload');
-  const timeoutMs = init.timeoutMs ?? (isLongRunning ? 60000 : 15000);
+  const timeoutMs = resolveMobileTimeoutMs(`/${normalizedPath}`, explicitTimeoutMs);
 
   let controller: AbortController | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
-  let signal = init.signal;
+  let slowTimerId: ReturnType<typeof setTimeout> | null = null;
+  let signal = fetchInit.signal;
 
   if (!signal) {
     controller = new AbortController();
@@ -324,25 +422,49 @@ async function mobileApiFetchInternal<T = unknown>(
     }, timeoutMs);
   }
 
+  if (typeof onSlowRequest === 'function') {
+    slowTimerId = setTimeout(() => {
+      onSlowRequest();
+    }, SLOW_REQUEST_NOTICE_MS);
+  }
+
+  const startedAt = Date.now();
   let response: Response;
   try {
     response = await fetch(url, {
-      ...init,
+      ...fetchInit,
       headers,
       signal,
     });
   } catch (fetchError: any) {
     if (fetchError?.name === 'AbortError' || signal?.aborted) {
-      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your network connection and try again.`);
+      throw new MobileApiError(
+        408,
+        `Request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your network connection and try again.`,
+        { requestId, errorCode: 'REQUEST_TIMEOUT' },
+      );
     }
     const message = fetchError?.message || '';
     if (message.includes('Network request failed') || message.includes('Failed to fetch')) {
-      throw new Error('Unable to connect to the AarogyaDamu server. Please verify network connectivity.');
+      throw new MobileApiError(
+        0,
+        'Unable to connect to the Diabetes Care server. Please verify network connectivity.',
+        { requestId, errorCode: 'NETWORK_UNREACHABLE' },
+      );
     }
     throw fetchError;
   } finally {
     if (timeoutId) {
       clearTimeout(timeoutId);
+    }
+    if (slowTimerId) {
+      clearTimeout(slowTimerId);
+    }
+    if (process.env.NODE_ENV === 'development') {
+      const elapsed = Date.now() - startedAt;
+      if (normalizedPath.startsWith('auth/') || elapsed >= SLOW_REQUEST_NOTICE_MS) {
+        console.debug(`[MOBILE_API_TIMING] ${normalizedPath} elapsedMs=${elapsed} requestId=${requestId}`);
+      }
     }
   }
 
@@ -400,15 +522,26 @@ async function mobileApiFetchInternal<T = unknown>(
   }
 
   if (!response.ok) {
+    const retryAfterSeconds =
+      response.status === 429
+        ? extractRetryAfterSeconds(
+            response.headers,
+            responseData && typeof responseData === 'object' ? (responseData as Record<string, unknown>) : null,
+          )
+        : undefined;
+
     const politeStatusDefaults: Record<number, string> = {
       401: 'Your session has expired. Please sign in again.',
       403: 'Your account does not currently have permission to perform this action. Please contact the assigned clinician.',
       404: 'The requested health record was not found.',
       409: 'We couldn’t complete this action because the request is outdated. You can safely retry.',
-      429: 'The health service is currently busy. Please wait a moment and try again.',
+      429: retryAfterSeconds
+        ? `Too many login attempts. Please wait ${retryAfterSeconds} seconds before trying again.`
+        : 'The health service is currently busy. Please wait a moment and try again.',
       500: 'We couldn’t complete this action. No changes were confirmed. You can safely retry.',
     };
 
+    let errorCode: string | undefined;
     let message = politeStatusDefaults[response.status] || `Unable to complete request (${response.status}).`;
 
     if (
@@ -417,7 +550,7 @@ async function mobileApiFetchInternal<T = unknown>(
     ) {
       const body = responseData as Record<string, unknown>;
       // Map specific security and workflow error codes to role-specific clinical messages
-      const errorCode = (body.errorCode || body.code) as string | undefined;
+      errorCode = (body.errorCode || body.code) as string | undefined;
       if (errorCode === 'UNASSIGNED_CLINICIAN' || errorCode === 'UNASSIGNED_CARE_TEAM') {
         message = 'This patient is not assigned to your care team.';
       } else if (errorCode === 'ACTION_REQUIRES_CLINICIAN_APPROVAL' || errorCode === 'DOCTOR_APPROVAL_REQUIRED') {
@@ -426,6 +559,10 @@ async function mobileApiFetchInternal<T = unknown>(
         message = 'Your account does not currently have permission to perform this action. Please contact the assigned clinician.';
       } else if (errorCode === 'SESSION_EXPIRED') {
         message = 'Your session has expired. Please sign in again.';
+      } else if (response.status === 429 || errorCode === 'RATE_LIMITED') {
+        message = retryAfterSeconds
+          ? `Too many attempts. Please wait ${retryAfterSeconds} seconds before trying again.`
+          : 'The health service is currently busy. Please pause a moment before retrying.';
       } else {
         // Prefer descriptive message over generic error code string
         let serverMessage = typeof body.message === 'string' && body.message.trim()
@@ -444,7 +581,9 @@ async function mobileApiFetchInternal<T = unknown>(
           serverMessage.trim()
         ) {
           if (serverMessage.toLowerCase().includes('too many requests') || serverMessage.includes('429')) {
-            serverMessage = 'The health service is currently busy. Please pause a moment before retrying.';
+            serverMessage = retryAfterSeconds
+              ? `Too many attempts. Please wait ${retryAfterSeconds} seconds before trying again.`
+              : 'The health service is currently busy. Please pause a moment before retrying.';
           } else if (serverMessage.toLowerCase().includes('not assigned to your care team')) {
             serverMessage = 'This patient is not assigned to your care team.';
           } else if (serverMessage.toLowerCase().includes('waiting for doctor approval') || serverMessage.toLowerCase().includes('clinician approval')) {
@@ -458,13 +597,19 @@ async function mobileApiFetchInternal<T = unknown>(
       responseData.trim()
     ) {
       if (responseData.toLowerCase().includes('too many requests')) {
-        message = 'The health service is currently busy. Please wait a moment and try again.';
+        message = retryAfterSeconds
+          ? `Too many attempts. Please wait ${retryAfterSeconds} seconds before trying again.`
+          : 'The health service is currently busy. Please wait a moment and try again.';
       } else {
         message = responseData;
       }
     }
 
-    throw new Error(message);
+    throw new MobileApiError(response.status, message, {
+      retryAfterSeconds,
+      requestId,
+      errorCode,
+    });
   }
 
   return responseData as T;

@@ -508,6 +508,10 @@ model Appointment {
   patientId             String
   doctorId              String
   bookedById            String
+  authorizationKind     String    @default("UNVERIFIED")
+  initiatedById         String?
+  authorizationConsentId String?
+  authorizedAt          DateTime?
   scheduledAt           DateTime
   durationMinutes       Int       @default(30)
   reason                String
@@ -1246,6 +1250,7 @@ model PatientCareTeamMember {
   practiceId   String?
   assignedById String?
   status       String   @default("ACTIVE") // ACTIVE, INACTIVE, INVITED
+  expiresAt    DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

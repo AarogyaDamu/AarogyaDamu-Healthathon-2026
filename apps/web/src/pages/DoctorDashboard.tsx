@@ -279,8 +279,13 @@ export default function DoctorDashboard({ onNavigate }: Props) {
       );
       if (reqId === dashboardRequestIdRef.current) {
         setData(res);
-        // Auto-select first patient if none selected
-        if (!selectedPatient && res.patients.length > 0) {
+        // Keep selectedPatient synced with fresh server record, or auto-select first patient
+        if (selectedPatient) {
+          const refreshed = res.patients.find((p) => p.patientId === selectedPatient.patientId);
+          if (refreshed) {
+            setSelectedPatient(refreshed);
+          }
+        } else if (res.patients.length > 0) {
           setSelectedPatient(res.patients[0]);
           setTargetMin(res.patients[0].targetFastingMin || 80);
           setTargetMax(res.patients[0].targetFastingMax || 130);
@@ -433,7 +438,10 @@ export default function DoctorDashboard({ onNavigate }: Props) {
         });
         if (tempResponse.savedToPatientRecord) {
           setTemporaryOcrResult(null);
-          setDocumentUploadSuccess('Report uploaded via Sarvam OCR and stored in the patient record (original binary file scrubbed from memory; raw file storage disabled).');
+          if (!tempResponse.document?.id) {
+            throw new Error('The server processed OCR text but did not return a persisted patient document ID.');
+          }
+          setDocumentUploadSuccess(`Report "${title}" uploaded via Sarvam OCR and stored in the patient record (Pending doctor review; original binary file scrubbed from memory; raw file storage disabled).`);
           await loadPatientDocuments(selectedPatient.patientId);
           return;
         }
@@ -452,12 +460,15 @@ export default function DoctorDashboard({ onNavigate }: Props) {
         return;
       }
 
-      await apiFetch('/documents/upload-report', {
+      const uploadRes = await apiFetch<{ document?: { id?: string } }>('/documents/upload-report', {
         method: 'POST',
         headers: { 'X-Target-Patient-Id': selectedPatient.patientId },
         body: formData,
       });
-      setDocumentUploadSuccess('Report uploaded. Sarvam OCR extraction started.');
+      if (!uploadRes?.document?.id) {
+        throw new Error('The server accepted the file but did not return a persisted patient document ID.');
+      }
+      setDocumentUploadSuccess('Report uploaded and saved to the patient record. Sarvam OCR extraction started (Pending doctor review).');
       await loadPatientDocuments(selectedPatient.patientId);
     } catch (err) {
       setDocumentUploadError(err instanceof Error ? err.message : 'Report processing failed.');
@@ -1144,7 +1155,7 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                             </div>
                             <p className="text-[11px] text-slate-500 truncate mt-0.5">{diabetesTypeLabel}</p>
                             <p className="text-[10px] text-slate-400 font-mono truncate mt-0.5">
-                              Ref: {refCode}
+                              {p.email ? `${p.email} · ` : ''}Ref: {refCode}
                             </p>
                           </div>
                         </div>
@@ -1200,7 +1211,8 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 font-medium mt-1">
-                      Ref: <span className="font-mono text-slate-700">{getPatientRefCode(selectedPatient.patientId)}</span> • Target Fasting: 80–130 mg/dL • Post-Meal: &lt;180 mg/dL
+                      {selectedPatient.email ? <><span className="text-slate-700">{selectedPatient.email}</span> • </> : null}
+                      Ref: <span className="font-mono text-slate-700">{getPatientRefCode(selectedPatient.patientId)}</span> • Target Fasting: {selectedPatient.targetFastingMin ?? 80}–{selectedPatient.targetFastingMax ?? 130} mg/dL • Post-Meal: &lt;{selectedPatient.targetPostMealMax ?? 180} mg/dL
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -1627,10 +1639,11 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                       ) : (
                         <div className="space-y-2">
                           {patientDocuments.map((report) => (
-                            <article key={report.id} className="rounded-lg border border-slate-200 p-3">
+                            <article key={report.id} data-document-id={report.id} className="rounded-lg border border-slate-200 p-3">
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <div>
                                   <h4 className="text-xs font-bold text-slate-900">{report.title}</h4>
+                                  <p className="mt-1 break-all font-mono text-[10px] text-slate-500">Report reference: {report.id}</p>
                                   <p className="mt-1 text-[11px] text-slate-500">
                                     {report.issuingFacility || report.category} · {new Date(report.reportDate).toLocaleDateString()}
                                   </p>

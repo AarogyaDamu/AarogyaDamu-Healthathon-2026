@@ -11,12 +11,22 @@ import {
   Radio,
 } from 'lucide-react';
 import {
-  getCgmAnalytics,
+  getCgmMetrics,
   getCgmDevices,
+  getCgmReadings,
   disconnectCgmDevice,
   uploadCgmCsv,
-  getCgmAgpReport,
 } from '../api/client';
+import type {
+  CgmAgpComputedReport,
+  CgmDeviceConnectionItem,
+  CgmMetricsSummary,
+} from '../api/types';
+import {
+  computeAgpHourlyProfile,
+  computeExclusiveRangeBands,
+  daysToCgmTimeframe,
+} from '../utils/cgm';
 
 interface Props {
   patientId: string;
@@ -26,9 +36,9 @@ interface Props {
 export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) => {
   const [days, setDays] = useState<number>(14);
   const [loading, setLoading] = useState<boolean>(true);
-  const [analytics, setAnalytics] = useState<any | null>(null);
-  const [devices, setDevices] = useState<any[]>([]);
-  const [agpData, setAgpData] = useState<any | null>(null);
+  const [metrics, setMetrics] = useState<CgmMetricsSummary | null>(null);
+  const [devices, setDevices] = useState<CgmDeviceConnectionItem[]>([]);
+  const [agpData, setAgpData] = useState<CgmAgpComputedReport | null>(null);
   const [showAgpModal, setShowAgpModal] = useState<boolean>(false);
   const [showUploadModal, setShowUploadModal] = useState<boolean>(false);
   const [csvContent, setCsvContent] = useState<string>('');
@@ -39,24 +49,25 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
   const fetchData = async () => {
     setLoading(true);
     setMessage(null);
+    const timeframe = daysToCgmTimeframe(days);
     try {
-      const [analyticsRes, devicesRes, agpRes] = await Promise.all([
-        getCgmAnalytics(patientId, days, false).catch(() => null),
-        getCgmDevices(patientId).catch(() => ({ success: true, devices: [] })),
-        getCgmAgpReport(patientId, days).catch(() => null),
+      const [metricsRes, devicesRes, readingsRes] = await Promise.all([
+        getCgmMetrics(patientId, { timeframe }),
+        getCgmDevices(patientId),
+        getCgmReadings(patientId, { timeframe }),
       ]);
 
-      if (analyticsRes?.analytics) {
-        setAnalytics(analyticsRes.analytics);
-      } else {
-        setAnalytics(null);
-      }
-
-      setDevices(devicesRes?.devices || []);
-      setAgpData(agpRes?.report || null);
+      setMetrics(metricsRes.metrics ?? null);
+      setDevices(devicesRes.devices ?? []);
+      setAgpData(
+        computeAgpHourlyProfile(readingsRes.readings ?? [], patientId, timeframe),
+      );
     } catch (err: any) {
       console.error('Error fetching CGM data:', err);
-      setMessage({ type: 'error', text: err.message || 'Failed to load CGM data' });
+      setMetrics(null);
+      setDevices([]);
+      setAgpData(null);
+      setMessage({ type: 'error', text: err?.message || 'Failed to load CGM data' });
     } finally {
       setLoading(false);
     }
@@ -73,28 +84,35 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
       setMessage({ type: 'success', text: 'Device connection revoked successfully' });
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || 'Failed to disconnect device' });
+      setMessage({ type: 'error', text: err?.message || 'Failed to disconnect device' });
     }
   };
 
   const handleCsvUpload = async () => {
-    if (!csvContent.trim()) {
+    const trimmedCsv = csvContent.trim();
+    if (!trimmedCsv) {
       setMessage({ type: 'error', text: 'Please enter or paste CSV content' });
+      return;
+    }
+    if (trimmedCsv.length < 10) {
+      setMessage({ type: 'error', text: 'CSV content must include at least one header and glucose reading row.' });
       return;
     }
     setUploading(true);
     setMessage(null);
     try {
-      const res = await uploadCgmCsv(patientId, csvContent, uploadProvider);
+      const res = await uploadCgmCsv(patientId, trimmedCsv);
+      const ingestedCount = res.result?.ingestedCount ?? 0;
+      const duplicateCount = res.result?.duplicateCount ?? 0;
       setMessage({
         type: 'success',
-        text: `Successfully imported ${res.importedCount || 0} glucose readings (${res.skippedDuplicates || 0} duplicates skipped)`,
+        text: `Successfully imported ${ingestedCount} glucose readings (${duplicateCount} duplicates skipped)`,
       });
       setShowUploadModal(false);
       setCsvContent('');
       fetchData();
     } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || 'CSV upload failed' });
+      setMessage({ type: 'error', text: err?.message || 'CSV upload failed' });
     } finally {
       setUploading(false);
     }
@@ -110,16 +128,19 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
     reader.readAsText(file);
   };
 
-  const tir = analytics?.timeInRangePercent ?? 0;
-  const tbr = analytics?.timeBelowRangePercent ?? 0;
-  const tar = analytics?.timeAboveRangePercent ?? 0;
-  const veryLow = analytics?.timeVeryLowPercent ?? 0;
-  const veryHigh = analytics?.timeVeryHighPercent ?? 0;
-  const gmi = analytics?.gmi ?? null;
-  const cv = analytics?.glycemicVariabilityCv ?? null;
-  const meanGlucose = analytics?.meanGlucoseMgDl ?? null;
-  const totalReadings = analytics?.totalReadings ?? 0;
-  const activePercent = analytics?.activeTimePercent ?? 0;
+  const bands = metrics
+    ? computeExclusiveRangeBands(metrics)
+    : { veryLow: 0, low: 0, inRange: 0, high: 0, veryHigh: 0 };
+  const tir = bands.inRange;
+  const tbr = bands.low;
+  const tar = bands.high;
+  const veryLow = bands.veryLow;
+  const veryHigh = bands.veryHigh;
+  const gmi = metrics?.gmiPercent ?? null;
+  const cv = metrics?.cvPercent ?? null;
+  const meanGlucose = metrics?.meanGlucoseMgDl ?? null;
+  const totalReadings = metrics?.totalReadingsCount ?? 0;
+  const activePercent = metrics?.dataCoveragePercent ?? 0;
 
   return (
     <div className="space-y-6 font-body">
@@ -480,7 +501,7 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
                     <span className="text-xs font-label font-bold text-on-surface">{d.provider}</span>
                     <span
                       className={`text-[10px] font-label font-bold px-2 py-0.5 rounded-full ${
-                        d.connectionStatus === 'ACTIVE'
+                        d.connectionStatus === 'CONNECTED' || d.connectionStatus === 'ACTIVE'
                           ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                           : 'bg-surface-container text-on-surface-variant'
                       }`}
@@ -495,7 +516,7 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
                     Connected: {new Date(d.createdAt).toLocaleDateString()}
                   </p>
                 </div>
-                {d.connectionStatus === 'ACTIVE' && (
+                {(d.connectionStatus === 'CONNECTED' || d.connectionStatus === 'ACTIVE') && (
                   <button
                     type="button"
                     onClick={() => handleDisconnect(d.id)}
@@ -537,10 +558,17 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
               </button>
             </div>
 
-            {agpData?.hourlyPercentiles ? (
+            {agpData && agpData.hourlyPercentiles.length > 0 ? (
               <div className="space-y-4">
-                <div className="p-3.5 bg-primary-fixed/30 border border-primary/20 rounded-xl text-xs font-body text-on-surface">
-                  <span className="font-bold text-primary">AGP Summary:</span> 24-hour modal day profile collapsed across {days} days of data. Displays median (50th percentile) and interquartile range (25th–75th percentiles).
+                <div className="p-3.5 bg-primary-fixed/30 border border-primary/20 rounded-xl text-xs font-body text-on-surface space-y-1">
+                  <p>
+                    <span className="font-bold text-primary">AGP Summary:</span> 24-hour modal day percentiles computed from {agpData.totalValidReadings.toLocaleString()} valid CGM readings across {days} days ({agpData.hoursCovered} of 24 hourly windows populated; hours without readings show <code>--</code>).
+                  </p>
+                  {agpData.isTruncatedAtBackendLimit && (
+                    <p className="text-[11px] text-amber-800 font-medium">
+                      Note: The readings endpoint currently returns up to 1,000 points per window; very high-frequency 30–90 day streams may represent the earliest 1,000 readings.
+                    </p>
+                  )}
                 </div>
 
                 <div className="overflow-x-auto border border-outline-variant/30 rounded-xl">
@@ -548,6 +576,7 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
                     <thead>
                       <tr className="border-b border-outline-variant/30 bg-surface-container-low text-on-surface-variant font-label font-bold">
                         <th className="py-2.5 px-3.5">Hour (24h)</th>
+                        <th className="py-2.5 px-3.5">Samples</th>
                         <th className="py-2.5 px-3.5">10th %ile</th>
                         <th className="py-2.5 px-3.5">25th %ile</th>
                         <th className="py-2.5 px-3.5 text-primary font-bold">50th (Median)</th>
@@ -556,15 +585,16 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-outline-variant/20 bg-surface-container-lowest">
-                      {agpData.hourlyPercentiles.map((h: any) => (
+                      {agpData.hourlyPercentiles.map((h) => (
                         <tr key={h.hour} className="hover:bg-surface-container-low/50 transition-colors">
                           <td className="py-2 px-3.5 font-label font-semibold text-on-surface">
                             {String(h.hour).padStart(2, '0')}:00
                           </td>
+                          <td className="py-2 px-3.5 font-mono text-on-surface-variant">{h.sampleCount}</td>
                           <td className="py-2 px-3.5 font-mono text-on-surface-variant">{h.p10 ?? '--'}</td>
                           <td className="py-2 px-3.5 font-mono text-on-surface-variant">{h.p25 ?? '--'}</td>
                           <td className="py-2 px-3.5 font-mono font-bold text-primary bg-primary-fixed/20">
-                            {h.p50 ?? '--'} mg/dL
+                            {h.p50 !== null ? `${h.p50} mg/dL` : '--'}
                           </td>
                           <td className="py-2 px-3.5 font-mono text-on-surface-variant">{h.p75 ?? '--'}</td>
                           <td className="py-2 px-3.5 font-mono text-on-surface-variant">{h.p90 ?? '--'}</td>
@@ -576,7 +606,7 @@ export const DoctorGlucoseMonitoring: FC<Props> = ({ patientId, patientName }) =
               </div>
             ) : (
               <p className="text-xs font-body text-on-surface-variant py-8 text-center">
-                Insufficient readings to construct complete 24-hour AGP profile.
+                No valid CGM readings available in the selected timeframe to construct a 24-hour AGP profile.
               </p>
             )}
 

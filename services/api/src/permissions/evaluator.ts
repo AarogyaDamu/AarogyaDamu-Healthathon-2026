@@ -45,6 +45,13 @@ export class AuthorizationError extends Error {
   }
 }
 
+// The existing document-read policy explicitly names these care-team roles.
+// Other permissions are intentionally denied until a role-specific grant is
+// established; assigned-doctor and caregiver-consent paths remain independent.
+const CARE_TEAM_DOCUMENT_READ_ROLES = new Set([
+  'DOCTOR', 'NURSE', 'DIABETES_EDUCATOR', 'CARE_COORDINATOR',
+]);
+
 export async function resolvePatientContext(
   req: Request,
   permission: RequiredPermission
@@ -105,10 +112,15 @@ export async function resolvePatientContext(
         patientId: targetPatientId,
         userId: authenticatedUserId,
         status: 'ACTIVE',
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
       },
     });
 
-    if (careTeamMember) {
+    if (
+      careTeamMember &&
+      permission === 'VIEW_DOCUMENTS' &&
+      CARE_TEAM_DOCUMENT_READ_ROLES.has(careTeamMember.role)
+    ) {
       updateTenantContext({ patientId: targetPatientId, role: careTeamMember.role });
       return { effectivePatientId: targetPatientId, isDelegated: true };
     }
@@ -173,10 +185,11 @@ export async function resolvePatientContext(
     throw new AuthorizationError(`Forbidden: Caregiver grant does not include permission [${permission}]`);
   }
 
-  // Record access timestamp for patient visibility (non-blocking best-effort update)
+  // Best-effort display metadata only. This write can be denied by consent RLS;
+  // it is not a durable audit event and never participates in authorization.
   try {
     const updatePromise = prisma.caregiverConsent.updateMany({
-      where: { id: consent.id, status: 'ACTIVE' },
+      where: { id: consent.id, status: 'ACTIVE', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
       data: { lastAccessedAt: new Date() },
     });
     if (updatePromise && typeof (updatePromise as any).catch === 'function') {

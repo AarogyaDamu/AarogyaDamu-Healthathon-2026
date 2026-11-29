@@ -168,6 +168,7 @@ export default function Health() {
   // Modal State
   const [selectedDocForViewing, setSelectedDocForViewing] = useState<HealthDocument | null>(null);
   const [docModalTab, setDocModalTab] = useState<'summary' | 'file'>('summary');
+  const [documentsError, setDocumentsError] = useState<string | null>(null);
   const [abhaBusy, setAbhaBusy] = useState<'export' | 'import' | null>(null);
   const [abhaMessage, setAbhaMessage] = useState<string | null>(null);
   const [abhaSummary, setAbhaSummary] = useState<any | null>(null);
@@ -190,6 +191,7 @@ export default function Health() {
 
   const fetchDocuments = async () => {
     try {
+      setDocumentsError(null);
       const res = await apiFetch<{
         documents: HealthDocument[];
         capabilities?: {
@@ -204,6 +206,8 @@ export default function Health() {
         setDocumentCapabilities(res.capabilities);
       }
     } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unable to load medical reports.';
+      setDocumentsError(msg);
       console.warn('Failed to load documents:', e);
     } finally {
       setLoadingDocs(false);
@@ -1067,9 +1071,31 @@ export default function Health() {
 
             {/* SAVED DOCUMENTS ON FILE */}
             <div className="space-y-3 pt-2">
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                Saved Documents on File ({documents.length})
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                  Saved Documents on File ({documents.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => void fetchDocuments()}
+                  className="text-xs font-semibold text-teal-700 hover:text-teal-900 transition"
+                >
+                  Refresh
+                </button>
+              </div>
+
+              {documentsError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-center justify-between gap-3">
+                  <span>Could not load saved reports: {documentsError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchDocuments()}
+                    className="font-bold underline shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
 
               {loadingDocs ? (
                 <div className="py-6 text-center text-xs text-slate-400">Loading stored records...</div>
@@ -1091,6 +1117,7 @@ export default function Health() {
                     return (
                       <div
                         key={doc.id}
+                        data-document-id={doc.id}
                         className="p-4 rounded-2xl border border-slate-200 bg-white hover:border-teal-300 transition-all shadow-2xs space-y-3 text-xs flex flex-col justify-between"
                       >
                         <div className="space-y-2">
@@ -1107,6 +1134,7 @@ export default function Health() {
                               </div>
                               <div>
                                 <h4 className="font-bold text-slate-900 leading-snug">{displayTitle}</h4>
+                                <p className="mt-1 break-all font-mono text-[10px] text-slate-500">Report reference: {doc.id}</p>
                                 <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                                   <Building className="h-3 w-3 text-slate-400" />
                                   {doc.issuingFacility || 'Clinical Facility'}
@@ -1135,9 +1163,17 @@ export default function Health() {
                                 {resultCount} Test Result(s) Included
                               </span>
                             )}
-                            {reviewStatus === 'REVIEWED' && (
+                            {reviewStatus === 'REVIEWED' ? (
                               <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800">
                                 Doctor Reviewed
+                              </span>
+                            ) : reviewStatus === 'NEEDS_ATTENTION' ? (
+                              <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-800">
+                                Doctor: Needs Attention
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700">
+                                Pending doctor review
                               </span>
                             )}
                             <span className="px-2.5 py-0.5 rounded-full bg-slate-100 text-[10px] font-medium text-slate-600 flex items-center gap-1">

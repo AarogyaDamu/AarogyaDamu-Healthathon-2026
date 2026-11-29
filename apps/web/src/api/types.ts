@@ -833,3 +833,156 @@ export interface JourneyProgressSummary {
   milestones: JourneyMilestoneItem[];
   insights: HealthInsight[];
 }
+
+
+export type CgmProvider =
+  | 'ABBOTT_LIBRE'
+  | 'DEXCOM'
+  | 'MEDTRONIC'
+  | 'OMNIPOD'
+  | 'MANUAL_CSV'
+  | 'AGP_PDF'
+  | 'GENERIC_BLUETOOTH';
+
+export type CgmConnectionStatus =
+  | 'AVAILABLE'
+  | 'REQUIRES_AUTH'
+  | 'CONNECTED'
+  | 'CONNECTION_EXPIRED'
+  | 'SYNC_ERROR'
+  | 'REVOKED';
+
+export type CgmTimeframe = '24h' | '7d' | '14d' | '30d' | '90d';
+
+export type CgmTargetRangeType =
+  | 'STANDARD_T2D'
+  | 'TIGHT_T1D_T2D'
+  | 'PREGNANCY_GDM'
+  | 'HIGH_RISK_ELDERLY'
+  | 'CUSTOM';
+
+export interface CgmDeviceConnectionItem {
+  id: string;
+  patientId: string;
+  provider: CgmProvider | string;
+  connectionStatus: CgmConnectionStatus | string;
+  deviceName: string;
+  deviceModel?: string | null;
+  serialNumber?: string | null;
+  lastSyncAt?: string | null;
+  authExpiresAt?: string | null;
+  metadataJson?: string | null;
+  sharingConsentRevokedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CgmDevicesResponse {
+  success: boolean;
+  devices: CgmDeviceConnectionItem[];
+}
+
+export interface ConnectCgmDevicePayload {
+  patientId?: string;
+  provider: CgmProvider;
+  deviceName: string;
+  deviceModel?: string;
+  serialNumber?: string;
+  mockAuthToken?: string;
+}
+
+export interface CgmDeviceMutationResponse {
+  success: boolean;
+  device: CgmDeviceConnectionItem;
+}
+
+export interface CgmReadingItem {
+  id: string;
+  glucoseValueMgDl: number;
+  glucoseValueMmolL: number;
+  trendArrow: string | null;
+  observedAt: string;
+  quality: string;
+}
+
+export interface CgmReadingsResponse {
+  success: boolean;
+  patientId: string;
+  timeframe: string;
+  count: number;
+  readings: CgmReadingItem[];
+}
+
+export interface CgmMetricsSummary {
+  patientId: string;
+  timeframe: string;
+  startDate: string;
+  endDate: string;
+  totalReadingsCount: number;
+  expectedReadingsCount: number;
+  dataCoveragePercent: number;
+  meanGlucoseMgDl: number;
+  gmiPercent: number;
+  cvPercent: number;
+  standardDeviation: number;
+  timeInRangePercent: number;
+  timeBelowRangePercent: number;
+  veryLowRangePercent: number;
+  timeAboveRangePercent: number;
+  veryHighRangePercent: number;
+  hypoEventsCount: number;
+  hyperEventsCount: number;
+  targetSettings: {
+    targetType: CgmTargetRangeType;
+    targetLowMgDl: number;
+    targetHighMgDl: number;
+    urgentLowMgDl: number;
+    urgentHighMgDl: number;
+  };
+  latestReading: {
+    glucoseValueMgDl: number;
+    trendArrow: string;
+    observedAt: string;
+    statusLabel: string;
+  } | null;
+  deviceInfo: {
+    provider: string;
+    deviceName: string;
+    connectionStatus: string;
+    lastSyncAt: string | null;
+  } | null;
+}
+
+export interface CgmMetricsResponse {
+  success: boolean;
+  metrics: CgmMetricsSummary;
+}
+
+export interface CgmUploadCsvResponse {
+  success: boolean;
+  message: string;
+  result: {
+    ingestedCount: number;
+    duplicateCount: number;
+  };
+}
+
+export interface CgmAgpHourlyPercentile {
+  hour: number;
+  sampleCount: number;
+  p10: number | null;
+  p25: number | null;
+  p50: number | null;
+  p75: number | null;
+  p90: number | null;
+}
+
+export interface CgmAgpComputedReport {
+  patientId: string;
+  timeframe: CgmTimeframe;
+  totalValidReadings: number;
+  hoursCovered: number;
+  isTruncatedAtBackendLimit: boolean;
+  hasDedicatedBackendEndpoint: false;
+  hourlyPercentiles: CgmAgpHourlyPercentile[];
+}

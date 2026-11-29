@@ -229,15 +229,15 @@ export default function Home({ onNavigate }: { onNavigate: (tab: string) => void
               <div className="p-4 rounded-2xl bg-teal-50/70 border border-teal-100">
                 <span className="text-[10px] font-bold text-teal-800 uppercase tracking-wider">30-Day Mean Glucose</span>
                 <p className="mt-1.5 text-2xl font-black text-slate-900">
-                  {m30?.avgOverall ? `${m30.avgOverall} mg/dL` : '134 mg/dL'}
+                  {m30?.avgOverall ? `${m30.avgOverall} mg/dL` : '--'}
                 </p>
-                <p className="text-[10px] text-slate-500 mt-0.5">{m30?.count || 4} observations</p>
+                <p className="text-[10px] text-slate-500 mt-0.5">{m30?.count ?? 0} observations</p>
               </div>
 
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
                 <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Estimated 3-Month A1C</span>
                 <p className="mt-1.5 text-2xl font-black text-teal-800">
-                  {m90?.estimatedA1c ? `${m90.estimatedA1c}%` : '6.3%'}
+                  {m90?.estimatedA1c ? `${m90.estimatedA1c}%` : '--'}
                 </p>
                 <p className="text-[10px] text-slate-500 mt-0.5">Calculated using ADAG formula</p>
               </div>
@@ -245,7 +245,7 @@ export default function Home({ onNavigate }: { onNavigate: (tab: string) => void
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
                 <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider">Fasting Target Adherence</span>
                 <p className="mt-1.5 text-2xl font-black text-slate-900">
-                  {m30?.avgFasting ? `${m30.avgFasting} mg/dL` : '127 mg/dL'}
+                  {m30?.avgFasting ? `${m30.avgFasting} mg/dL` : '--'}
                 </p>
                 <p className="text-[10px] text-slate-500 mt-0.5">Clinical Target: 80–130 mg/dL</p>
               </div>
@@ -264,11 +264,11 @@ export default function Home({ onNavigate }: { onNavigate: (tab: string) => void
               </div>
 
               <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
-                Welcome back, {data.profile?.fullName?.split(' ')[0] || 'Ramesh'}
+                Welcome back, {data.profile?.fullName?.split(' ')[0] || 'Patient'}
               </h2>
 
               <p className="text-xs text-slate-500">
-                Doctor: <span className="font-semibold text-slate-800">{data.profile?.primaryClinician || 'Dr. Rupam Choudhary (Diabetologist)'}</span>
+                Doctor: <span className="font-semibold text-slate-800">{data.profile?.primaryClinician || 'Unassigned'}</span>
                 {' '}•{' '}
                 Target Fasting: <span className="font-semibold text-teal-800">80–130 mg/dL</span>
               </p>

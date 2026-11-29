@@ -191,6 +191,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
       appointment: {
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 'appt-created-1' }),
+        update: jest.fn().mockImplementation(({ where, data }) => Promise.resolve({ id: where.id, ...data })),
       },
       careTeamMessage: {
         findMany: jest.fn().mockResolvedValue([]),
@@ -217,6 +218,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
       },
       $queryRawUnsafe: jest.fn().mockResolvedValue([{ xid: '100', pid: 1, db: 'aarogyadamu_test', role: 'aarogyadamu_app', rolsuper: false, rolbypassrls: false }]),
       $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+      $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn().mockImplementation(async (fn: any) => fn(mock)),
     };
 
@@ -265,8 +267,9 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
         }),
       );
 
-      // Verify assignments & CarePlans for all 3 synthetic patients
-      expect(mock.doctorPatientAssignment.upsert).toHaveBeenCalledTimes(3);
+      // Verify assignments (3 synthetic patients + Pranav Mirge) & CarePlans (3 synthetic patients only)
+      expect(mock.$executeRaw).toHaveBeenCalledTimes(4);
+      expect(mock.doctorPatientAssignment.upsert).not.toHaveBeenCalled();
       expect(mock.carePlan.create).toHaveBeenCalledTimes(3);
 
       // Verify caregiver consent
@@ -286,7 +289,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
       expect(result.stats).toBeDefined();
       expect(result.stats?.featureFlagsMutated).toBe(0);
       expect(result.stats?.observations).toBeGreaterThanOrEqual(40);
-      expect(result.stats?.assignments).toBe(3);
+      expect(result.stats?.assignments).toBe(4);
       expect(result.stats?.carePlans).toBe(3);
       expect(result.stats?.auditEvents).toBe(3);
     });
@@ -393,7 +396,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
 
       jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(mockDoctor as any);
       jest.spyOn(prisma.patientProfile, 'findUnique').mockResolvedValue(mockDoctor.profile as any);
-      jest.spyOn(prisma.authSession, 'create').mockResolvedValue({
+      const sessionCreateSpy = jest.spyOn(prisma.authSession, 'create').mockResolvedValue({
         id: 'session-uuid-1',
         userId: mockDoctor.id,
         createdAt: new Date(),
@@ -401,6 +404,17 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
       } as any);
       jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
       jest.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma, '$transaction').mockImplementationOnce(async (arg: any) => {
+        if (typeof arg === 'function') {
+          return arg({
+            $queryRawUnsafe: jest.fn().mockResolvedValue([{ xid: '100', pid: 4242 }]),
+            $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+            patientProfile: prisma.patientProfile,
+            authSession: prisma.authSession,
+          });
+        }
+        return [];
+      });
 
       const res = await request(app)
         .post('/api/auth/login')
@@ -410,6 +424,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
         });
 
       expect(res.status).toBe(200);
+      expect(sessionCreateSpy).toHaveBeenCalledTimes(1);
       expect(res.body.token).toBeDefined();
       expect(res.body.refreshToken).toBeDefined();
       expect(res.body.user).toEqual({
@@ -441,7 +456,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
 
       jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(mockPatient as any);
       jest.spyOn(prisma.patientProfile, 'findUnique').mockResolvedValue(mockPatient.profile as any);
-      jest.spyOn(prisma.authSession, 'create').mockResolvedValue({
+      const patientSessionSpy = jest.spyOn(prisma.authSession, 'create').mockResolvedValue({
         id: 'session-uuid-patient',
         userId: mockPatient.id,
         createdAt: new Date(),
@@ -449,6 +464,17 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
       } as any);
       jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
       jest.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma, '$transaction').mockImplementationOnce(async (arg: any) => {
+        if (typeof arg === 'function') {
+          return arg({
+            $queryRawUnsafe: jest.fn().mockResolvedValue([{ xid: '101', pid: 4242 }]),
+            $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+            patientProfile: prisma.patientProfile,
+            authSession: prisma.authSession,
+          });
+        }
+        return [];
+      });
 
       const res = await request(app)
         .post('/api/auth/login')
@@ -458,6 +484,9 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
         });
 
       expect(res.status).toBe(200);
+      expect(patientSessionSpy).toHaveBeenCalledTimes(1);
+      expect(res.body.token).toBeDefined();
+      expect(res.body.refreshToken).toBeDefined();
       expect(res.body.user.email).toBe(DEMO_PATIENT_EMAIL);
       expect(res.body.user.isClinician).toBe(false);
       expect(res.body.profile.fullName).toBe(DEMO_PATIENT_NAME);

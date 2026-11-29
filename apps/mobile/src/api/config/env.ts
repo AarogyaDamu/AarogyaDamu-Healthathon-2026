@@ -6,9 +6,9 @@ import { Platform } from 'react-native';
  * Android Emulator uses http://10.0.2.2:3000
  */
 const LOCAL_API_URL = Platform.select({
-  android: 'http://10.0.2.2:3000/api', // default Android emulator loopback
-  ios: 'http://localhost:3000/api',
-  default: 'http://localhost:3000/api',
+  android: 'http://10.0.2.2:4000/api', // default Android emulator loopback
+  ios: 'http://localhost:4000/api',
+  default: 'http://localhost:4000/api',
 });
 
 export const ENV = {

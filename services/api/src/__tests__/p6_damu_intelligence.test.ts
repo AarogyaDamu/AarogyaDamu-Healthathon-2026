@@ -87,6 +87,12 @@ describe('Phase 6 — Damu AI Health Intelligence & Patient Agent Test Suite', (
       },
     });
 
+    // Explicit owner-provisioned synthetic treatment relationship. A practice
+    // membership or fixture appointment cannot establish patient authorization.
+    await prisma.doctorPatientAssignment.create({ data: {
+      doctorId: doctorA.id, patientId: patientA.id, status: 'ACTIVE', activatedAt: new Date(),
+    } });
+
     // Caregiver consent for Patient A
     await prisma.caregiverConsent.create({
       data: {

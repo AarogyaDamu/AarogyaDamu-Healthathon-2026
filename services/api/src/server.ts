@@ -2,7 +2,7 @@ import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
-import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
@@ -20,8 +20,8 @@ import {
   savePrivateFile,
 } from './services/storageService';
 import { getConfiguredSarvamApiKey, SarvamOcrService } from './services/sarvamOcrService';
-import { createAuthSession, hashToken, revokeAllAuthSessions, revokeAuthSession, rotateRefreshToken } from './services/authSessions';
-import { runWithTenantContext, preserveTenantContext } from './db/tenantContext';
+import { createAuthSession, createAuthSessionInTransaction, hashToken, revokeAllAuthSessions, revokeAuthSession, rotateRefreshToken } from './services/authSessions';
+import { runWithTenantContext, preserveTenantContext, withTenantTransaction } from './db/tenantContext';
 import { EmailDeliveryError, sendPasswordResetEmail } from './services/emailService';
 import { createRateLimitStore } from './services/rateLimitStore';
 import coordinationRouter from './routes/coordination.routes';
@@ -161,11 +161,57 @@ const corsMiddleware = cors({
     'X-CSRF-Token',
     'X-Doctor-Invitation-Admin-Key',
     'X-Aarogyadamu-Environment',
+    'X-Request-Id',
   ],
-  exposedHeaders: ['X-CSRF-Token'],
+  exposedHeaders: [
+    'X-CSRF-Token',
+    'X-Request-Id',
+    'Retry-After',
+    'RateLimit-Limit',
+    'RateLimit-Remaining',
+    'RateLimit-Reset',
+  ],
 });
 app.use(corsMiddleware);
 app.options('*', corsMiddleware);
+
+// Correlation Request-ID and safe request latency telemetry (zero secrets/PHI logged)
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const incomingId = req.get('X-Request-Id');
+  const requestId =
+    incomingId && /^[A-Za-z0-9._-]{8,64}$/.test(incomingId) ? incomingId : randomUUID();
+  (req as any).requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+
+  if (env.NODE_ENV !== 'test') {
+    const startNs = process.hrtime.bigint();
+    res.on('finish', () => {
+      if (
+        req.path.startsWith('/api/auth') ||
+        req.path.startsWith('/api/coordination/doctor/dashboard') ||
+        req.path.startsWith('/health')
+      ) {
+        const elapsedMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+        console.info(
+          `[API_TIMING] requestId=${requestId} method=${req.method} path=${req.path} status=${res.statusCode} durationMs=${elapsedMs.toFixed(1)}`,
+        );
+      }
+    });
+  }
+  next();
+});
+
+function computeRetryAfterSeconds(req: Request, fallbackSeconds: number): number {
+  const resetTime = (req as any).rateLimit?.resetTime;
+  if (resetTime instanceof Date) {
+    return Math.max(1, Math.ceil((resetTime.getTime() - Date.now()) / 1000));
+  }
+  if (typeof resetTime === 'number' && Number.isFinite(resetTime)) {
+    const targetMs = resetTime > 1e12 ? resetTime : resetTime * 1000;
+    return Math.max(1, Math.ceil((targetMs - Date.now()) / 1000));
+  }
+  return Math.max(1, fallbackSeconds);
+}
 
 // Rate Limiting (Multi-instance aware)
 const limiter = rateLimit({
@@ -174,6 +220,15 @@ const limiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   store: createRateLimitStore('rl:global:', 15 * 60 * 1000),
+  handler: (req, res) => {
+    const retryAfterSeconds = computeRetryAfterSeconds(req, 60);
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many requests. Please wait ${retryAfterSeconds} seconds and try again.`,
+      errorCode: 'RATE_LIMITED',
+      retryAfterSeconds,
+    });
+  },
 });
 app.use(limiter);
 
@@ -228,6 +283,7 @@ const handleStagingSeed = async (req: Request, res: Response) => {
       patient2Password: typeof body.patient2Password === 'string' ? body.patient2Password : undefined,
       patient3Password: typeof body.patient3Password === 'string' ? body.patient3Password : undefined,
       caregiverPassword: typeof body.caregiverPassword === 'string' ? body.caregiverPassword : undefined,
+      pranavPassword: typeof body.pranavPassword === 'string' ? body.pranavPassword : undefined,
       rotatePasswords: body.rotatePasswords === true,
     });
     res.json(result);
@@ -580,8 +636,14 @@ const loginRateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   store: createRateLimitStore('rl:login:', 15 * 60 * 1000),
-  handler: (_req, res) => {
-    res.status(429).json({ error: 'Too many login attempts. Please try again later.' });
+  handler: (req, res) => {
+    const retryAfterSeconds = computeRetryAfterSeconds(req, 60);
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    res.status(429).json({
+      error: `Too many login attempts. Please wait ${retryAfterSeconds} seconds and try again.`,
+      errorCode: 'RATE_LIMITED',
+      retryAfterSeconds,
+    });
   },
 });
 
@@ -925,11 +987,17 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
     });
     const { email, password } = schema.parse(req.body);
 
+    const dbStart = process.hrtime.bigint();
     const user = await prisma.user.findUnique({
       where: { email },
     });
+    const dbLookupMs = Number(process.hrtime.bigint() - dbStart) / 1e6;
 
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    const hashStart = process.hrtime.bigint();
+    const passwordMatches = user ? await bcrypt.compare(password, user.passwordHash) : false;
+    const passwordCheckMs = Number(process.hrtime.bigint() - hashStart) / 1e6;
+
+    if (!user || !passwordMatches) {
       res.status(401).json({ error: 'Invalid email or password' });
       return;
     }
@@ -940,11 +1008,19 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
       return;
     }
 
-    const { session, profile } = await runWithTenantContext({ userId: user.id }, async () => {
-      const p = await prisma.patientProfile.findUnique({ where: { userId: user.id } });
-      const s = await createAuthSession(prisma, user);
+    const txStart = process.hrtime.bigint();
+    const { session, profile } = await withTenantTransaction(prisma, { userId: user.id }, async (tx) => {
+      const p = await tx.patientProfile.findUnique({ where: { userId: user.id } });
+      const s = await createAuthSessionInTransaction(tx, user);
       return { session: s, profile: p };
     });
+    const sessionTxMs = Number(process.hrtime.bigint() - txStart) / 1e6;
+
+    if (env.NODE_ENV !== 'test') {
+      console.info(
+        `[AUTH_TIMING] requestId=${(req as any).requestId || 'unknown'} dbLookupMs=${dbLookupMs.toFixed(1)} passwordCheckMs=${passwordCheckMs.toFixed(1)} sessionTxMs=${sessionTxMs.toFixed(1)}`,
+      );
+    }
 
     await logAuditEvent({
       userId: user.id,
@@ -1342,7 +1418,11 @@ app.get('/api/dashboard', requireAuth, async (req: Request, res: Response): Prom
   try {
     const { effectivePatientId } = await resolvePatientContext(req, 'VIEW_OBSERVATIONS');
 
-    const [profile, recentObservations, pendingTasks, nextConsultation] = await Promise.all([
+    const [patientUser, profile, recentObservations, pendingTasks, nextConsultation] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: effectivePatientId },
+        select: { id: true, email: true, isClinician: true, isSyntheticDemo: true },
+      }),
       prisma.patientProfile.findUnique({ where: { userId: effectivePatientId } }),
       prisma.healthObservation.findMany({
         where: { userId: effectivePatientId },
@@ -1361,6 +1441,7 @@ app.get('/api/dashboard', requireAuth, async (req: Request, res: Response): Prom
     ]);
 
     res.json({
+      user: patientUser,
       profile,
       recentObservations,
       pendingTasks,
@@ -2550,15 +2631,31 @@ docRouter.post('/:id/review', requireAuth, async (req: Request, res: Response): 
 docRouter.delete('/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { effectivePatientId } = await resolvePatientContext(req, 'MANAGE_DOCUMENTS');
+    const actor = (req as AuthenticatedRequest).user!;
+    if (actor.id !== effectivePatientId) {
+      const assignment = actor.isClinician && await prisma.doctorPatientAssignment.findFirst({
+        where: { doctorId: actor.id, patientId: effectivePatientId, status: 'ACTIVE' },
+      });
+      if (!assignment) {
+        res.status(403).json({ error: 'Forbidden: document deletion requires patient ownership or an active doctor assignment' });
+        return;
+      }
+    }
     const { id } = req.params;
     const existing = await prisma.healthDocument.findFirst({
       where: { id, userId: effectivePatientId },
       select: { id: true, storagePath: true },
     });
-    if (existing?.storagePath) {
-      await deletePrivateFile(existing.storagePath);
+    if (!existing) {
+      res.status(404).json({ error: 'Document not found' });
+      return;
     }
-    await prisma.healthDocument.deleteMany({ where: { id, userId: effectivePatientId } });
+    const deleted = await prisma.healthDocument.deleteMany({ where: { id, userId: effectivePatientId } });
+    if (deleted.count !== 1) {
+      res.status(403).json({ error: 'Forbidden: document deletion was denied' });
+      return;
+    }
+    if (existing.storagePath) await deletePrivateFile(existing.storagePath);
     res.json({ success: true });
   } catch (err: any) {
     res.status(getAuthErrorStatus(err)).json({ error: err.message });
@@ -3091,12 +3188,18 @@ const handleSaveProfile = async (req: Request, res: Response): Promise<void> => 
 profileRouter.get('/', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { effectivePatientId } = await resolvePatientContext(req, 'VIEW_OBSERVATIONS');
-    const profile = await prisma.patientProfile.findUnique({ where: { userId: effectivePatientId } });
+    const [patientUser, profile] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: effectivePatientId },
+        select: { id: true, email: true, isClinician: true, isSyntheticDemo: true },
+      }),
+      prisma.patientProfile.findUnique({ where: { userId: effectivePatientId } }),
+    ]);
     if (!profile) {
       res.status(404).json({ error: 'Profile not found' });
       return;
     }
-    res.json({ profile });
+    res.json({ user: patientUser, profile });
   } catch (err: any) {
     res.status(getAuthErrorStatus(err)).json({ error: err.message });
   }

@@ -30,7 +30,7 @@ describe('Care coordination persistence and permissions', () => {
     const created = await request(app).post('/api/coordination/appointments').set('Authorization', auth(caregiver)).send(booking);
     expect(created.status).toBe(201);
     expect(created.body.appointment.status).toBe('REQUESTED');
-    expect((await prisma.doctorPatientAssignment.findUnique({ where: { doctorId_patientId: { doctorId: doctor.id, patientId: patient.id } } }))?.status).toBe('PENDING');
+    expect(await prisma.doctorPatientAssignment.findUnique({ where: { doctorId_patientId: { doctorId: doctor.id, patientId: patient.id } } })).toBeNull();
     const id = created.body.appointment.id;
     expect((await request(app).patch(`/api/coordination/appointments/${id}/status`).set('Authorization', auth(stranger)).send({ status: 'CONFIRMED' })).status).toBe(403);
     expect((await request(app).patch(`/api/coordination/appointments/${id}/status`).set('Authorization', auth(doctor)).send({ status: 'CONFIRMED' })).status).toBe(200);

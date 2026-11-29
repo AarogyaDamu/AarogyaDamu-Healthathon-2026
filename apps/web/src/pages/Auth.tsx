@@ -1,15 +1,29 @@
-import { useState, type FormEvent } from 'react';
-import { AlertCircle, Lock, Mail, ShieldCheck, Stethoscope } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { AlertCircle, Clock, Lock, Mail, ShieldCheck, Stethoscope } from 'lucide-react';
+import { ApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 
 export default function AuthPage() {
-  const { login, authenticating, sessionNotice, clearSessionNotice } = useAuth();
+  const { login, authenticating, slowAuthWait, sessionNotice, clearSessionNotice } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = setTimeout(() => {
+      setCooldownSeconds((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSeconds]);
 
   const handleAuthSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (submittingRef.current || authenticating || cooldownSeconds > 0) {
+      return;
+    }
     setError(null);
     clearSessionNotice();
     const normalizedEmail = email.trim().toLowerCase();
@@ -23,10 +37,25 @@ export default function AuthPage() {
       return;
     }
 
+    submittingRef.current = true;
     try {
       await login(normalizedEmail, password);
     } catch (authError) {
-      setError(authError instanceof Error ? authError.message : 'Unable to authenticate.');
+      if (authError instanceof ApiError && authError.status === 429) {
+        const waitSecs = authError.retryAfterSeconds ?? 60;
+        setCooldownSeconds(waitSecs);
+        setError(`Too many login attempts. Please wait ${waitSecs} seconds before trying again.`);
+      } else if (authError instanceof ApiError && (authError.status === 408 || authError.status === 0)) {
+        setError(
+          authError.status === 408
+            ? 'The server took longer than 65 seconds to wake up and respond. Your credentials were not rejected — please try again in a few seconds.'
+            : 'Unable to reach AarogyaDamu services. Check your network connection or API availability and try again.',
+        );
+      } else {
+        setError(authError instanceof Error ? authError.message : 'Unable to authenticate.');
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
@@ -65,10 +94,25 @@ export default function AuthPage() {
           </div>
         )}
 
-        {error && (
+        {(error || cooldownSeconds > 0) && (
           <div role="alert" className="mb-5 flex items-start gap-2 rounded-lg border border-rose-900 bg-rose-950/50 p-3 text-sm text-rose-200">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            {cooldownSeconds > 0 ? (
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            ) : (
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            )}
+            <span>
+              {cooldownSeconds > 0
+                ? `Too many login attempts. Please wait ${cooldownSeconds} seconds before trying again.`
+                : error}
+            </span>
+          </div>
+        )}
+
+        {slowAuthWait && busy && (
+          <div role="status" aria-live="polite" className="mb-5 flex items-center gap-2.5 rounded-lg border border-teal-800/80 bg-teal-950/60 p-3 text-xs font-medium text-teal-200">
+            <span className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-teal-400 border-t-transparent" />
+            <span>Connecting to AarogyaDamu services… First request may take a few seconds while cloud services wake up.</span>
           </div>
         )}
 
@@ -125,10 +169,14 @@ export default function AuthPage() {
 
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || cooldownSeconds > 0}
             className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-teal-950/40 transition hover:bg-teal-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {authenticating ? 'Verifying account…' : 'Sign in to Doctor Workstation'}
+            {cooldownSeconds > 0
+              ? `Wait ${cooldownSeconds}s to retry`
+              : authenticating
+                ? (slowAuthWait ? 'Connecting to AarogyaDamu services…' : 'Verifying account…')
+                : 'Sign in to Doctor Workstation'}
           </button>
         </form>
 

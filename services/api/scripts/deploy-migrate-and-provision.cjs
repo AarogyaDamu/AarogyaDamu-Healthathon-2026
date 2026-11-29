@@ -66,12 +66,16 @@ async function verifyMigrationSslAndIdentity(migrationPrisma, {
     SELECT
       current_user::text AS active_user,
       session_user::text AS session_user,
+      current_setting('server_version_num')::integer AS server_version_num,
       COALESCE((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false) AS backend_pg_stat_ssl
   `);
   if (!conn || conn.active_user !== expectedOwnerRole) {
     throw new Error(
       `Security Error: Expected migration role "${expectedOwnerRole}", got "${conn ? conn.active_user : 'unknown'}".`,
     );
+  }
+  if (!Number.isInteger(conn.server_version_num) || conn.server_version_num < 160000) {
+    throw new Error('Security Error: PostgreSQL 16 or later is required before applying release migrations.');
   }
 
   return {

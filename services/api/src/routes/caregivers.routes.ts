@@ -474,12 +474,8 @@ router.post('/invitations/:id/accept', requireAuth, async (req: Request, res: Re
 
   // 3. Expiration enforcement
   if (consent.status === 'EXPIRED' || (consent.expiresAt && new Date(consent.expiresAt) <= new Date())) {
-    if (consent.status !== 'EXPIRED') {
-      await prisma.caregiverConsent.update({
-        where: { id },
-        data: { status: 'EXPIRED', activeGrantKey: null },
-      });
-    }
+    // Expiry is an authorization condition, independent of a stored status label.
+    // A recipient cannot mutate an expired grant through its acceptance route.
     res.status(400).json({ error: 'This invitation has expired.' });
     return;
   }

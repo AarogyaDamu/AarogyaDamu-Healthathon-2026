@@ -109,15 +109,15 @@ export function exportConsultationSummaryPdf(payload: ConsultationPdfPayload): v
     body: [
       [
         'Patient Name:',
-        profile.fullName || 'Ramesh Deshmukh',
+        profile.fullName || 'Patient',
         'Health Condition:',
         conditionDisplay,
       ],
       [
         'Doctor in Charge:',
-        profile.primaryClinician || 'Dr. Rupam Choudhary (Diabetologist)',
+        profile.primaryClinician || 'Unassigned',
         'Year Diagnosed:',
-        profile.diagnosisYear ? String(profile.diagnosisYear) : '2021',
+        profile.diagnosisYear ? String(profile.diagnosisYear) : '--',
       ],
       [
         'Known Allergies:',

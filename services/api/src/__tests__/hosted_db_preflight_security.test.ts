@@ -227,9 +227,14 @@ describe('Hosted Database Security Preflight & Render Free Startup Hardening', (
 
     const migrationsDir = path.join(apiRoot, 'prisma', 'migrations');
     for (const [relPath, expectedHash] of Object.entries(expectedChecksums)) {
-      const content = fs.readFileSync(path.join(migrationsDir, relPath));
-      const actualHash = crypto.createHash('sha256').update(content).digest('hex').toUpperCase();
-      expect(actualHash).toBe(expectedHash);
+      // Historical hashes use both LF and CRLF. Permit only line-ending
+      // conversion; the expected hash still authenticates all other bytes.
+      const content = fs.readFileSync(path.join(migrationsDir, relPath), 'utf8');
+      const lf = content.replace(/\r\n/g, '\n');
+      const hashes = [lf, lf.replace(/\n/g, '\r\n')].map((bytes) =>
+        crypto.createHash('sha256').update(bytes).digest('hex').toUpperCase(),
+      );
+      expect(hashes).toContain(expectedHash);
     }
   });
 
@@ -571,7 +576,7 @@ describe('Hosted Database Security Preflight & Render Free Startup Hardening', (
         // 5. Simulates Neon TLS-terminating proxy (backend pg_stat_ssl=false while external wire TLS passes)
         const neonProxyPrisma = {
           $queryRawUnsafe: async () => [
-            { active_user: 'neondb_owner', session_user: 'neondb_owner', backend_pg_stat_ssl: false },
+            { active_user: 'neondb_owner', session_user: 'neondb_owner', server_version_num: 160000, backend_pg_stat_ssl: false },
           ],
         };
         const verifiedMig = await deploy.verifyMigrationSslAndIdentity(neonProxyPrisma, {
@@ -636,7 +641,7 @@ describe('Hosted Database Security Preflight & Render Free Startup Hardening', (
                 ];
               }
               if (sql.includes('backend_pg_stat_ssl')) {
-                return [{ active_user: 'neondb_owner', session_user: 'neondb_owner', backend_pg_stat_ssl: false }];
+                return [{ active_user: 'neondb_owner', session_user: 'neondb_owner', server_version_num: 160000, backend_pg_stat_ssl: false }];
               }
               if (sql.includes('WHERE r.rolname = current_user')) {
                 return [{ active_user: 'neondb_owner', is_superuser: false, can_create_role: true, scs: 'on' }];

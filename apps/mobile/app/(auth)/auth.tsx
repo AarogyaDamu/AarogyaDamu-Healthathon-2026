@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -16,6 +16,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 
 import {
   getSelectedMobileRole,
+  MobileApiError,
   mobileApiFetch,
   saveMobileToken,
   setSelectedMobileRole,
@@ -48,7 +49,18 @@ export default function AuthScreen() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [slowConnecting, setSlowConnecting] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [error, setError] = useState('');
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = setTimeout(() => {
+      setCooldownSeconds((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSeconds]);
 
   useEffect(() => {
     const nextRole = params.role === 'CAREGIVER' ? 'CAREGIVER' : 'PATIENT';
@@ -67,6 +79,9 @@ export default function AuthScreen() {
   const isRegister = mode === 'REGISTER';
 
   async function handleSubmit() {
+    if (submittingRef.current || loading || cooldownSeconds > 0) {
+      return;
+    }
     setError('');
 
     const normalizedEmail = email.trim().toLowerCase();
@@ -91,6 +106,8 @@ export default function AuthScreen() {
       return;
     }
 
+    submittingRef.current = true;
+    setSlowConnecting(false);
     setLoading(true);
 
     try {
@@ -111,6 +128,7 @@ export default function AuthScreen() {
       const result = await mobileApiFetch<AuthResponse>(path, {
         method: 'POST',
         body: JSON.stringify(payload),
+        onSlowRequest: () => setSlowConnecting(true),
       });
 
       if (!result?.token || !result.refreshToken || !result.user?.id) {
@@ -124,12 +142,26 @@ export default function AuthScreen() {
       // The session router checks the authenticated server context.
       router.replace('/session-router');
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : 'Unable to authenticate. Please try again.',
-      );
+      if (e instanceof MobileApiError && e.status === 429) {
+        const waitSecs = e.retryAfterSeconds ?? 60;
+        setCooldownSeconds(waitSecs);
+        setError(`Too many attempts. Please wait ${waitSecs} seconds before trying again.`);
+      } else if (e instanceof MobileApiError && (e.status === 408 || e.status === 0)) {
+        setError(
+          e.status === 408
+            ? 'The server took longer than 65 seconds to respond while waking up. Please try again in a few seconds.'
+            : 'Unable to reach AarogyaDamu services. Check your internet connection and try again.',
+        );
+      } else {
+        setError(
+          e instanceof Error
+            ? e.message
+            : 'Unable to authenticate. Please try again.',
+        );
+      }
     } finally {
+      submittingRef.current = false;
+      setSlowConnecting(false);
       setLoading(false);
     }
   }
@@ -160,7 +192,7 @@ export default function AuthScreen() {
 
         <Text style={styles.brandName}>AarogyaDamu</Text>
         <Text style={styles.brandSubtitle}>
-          Smarter Care. Connected.
+          Your Personal Diabetes Management Companion
         </Text>
 
         <View style={styles.card}>
@@ -291,24 +323,55 @@ export default function AuthScreen() {
             </View>
           </View>
 
-          {error ? (
+          {slowConnecting && loading ? (
+            <View
+              accessibilityRole="text"
+              style={{
+                backgroundColor: '#F0FDFA',
+                borderColor: '#99F6E4',
+                borderWidth: 1,
+                borderRadius: 12,
+                padding: 12,
+                marginBottom: 14,
+              }}
+            >
+              <Text style={{ color: '#0F766E', fontSize: 13, fontWeight: '600' }}>
+                Connecting to AarogyaDamu services… Please wait while cloud services wake up.
+              </Text>
+            </View>
+          ) : null}
+
+          {error || cooldownSeconds > 0 ? (
             <View accessibilityRole="alert" style={styles.errorBox}>
-              <Text style={styles.errorText}>{error}</Text>
+              <Text style={styles.errorText}>
+                {cooldownSeconds > 0
+                  ? `Too many login attempts. Please wait ${cooldownSeconds} seconds before trying again.`
+                  : error}
+              </Text>
             </View>
           ) : null}
 
           <TouchableOpacity
             accessibilityRole="button"
-            disabled={loading}
+            disabled={loading || cooldownSeconds > 0}
             onPress={() => void handleSubmit()}
             activeOpacity={0.85}
-            style={[styles.submitButton, loading && styles.buttonDisabled]}
+            style={[styles.submitButton, (loading || cooldownSeconds > 0) && styles.buttonDisabled]}
           >
             {loading ? (
-              <ActivityIndicator color="#FFFFFF" />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <ActivityIndicator color="#FFFFFF" />
+                {slowConnecting ? (
+                  <Text style={styles.submitButtonText}>Connecting…</Text>
+                ) : null}
+              </View>
             ) : (
               <Text style={styles.submitButtonText}>
-                {isRegister ? 'Create account' : 'Sign in securely'}
+                {cooldownSeconds > 0
+                  ? `Wait ${cooldownSeconds}s to retry`
+                  : isRegister
+                    ? 'Create account'
+                    : 'Sign in securely'}
               </Text>
             )}
           </TouchableOpacity>

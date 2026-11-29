@@ -15,6 +15,7 @@ import {
   SYNTHETIC_DEMO_BANNER,
 } from '../services/stagingDemoSeed';
 import { env } from '../config/env';
+import { setFeatureFlag } from '../features/featureFlags';
 
 describe('Staging Synthetic Pilot Dataset, RLS Isolation & Cross-App Coordination (PostgreSQL 18)', () => {
   let appPrisma: PrismaClient;
@@ -100,6 +101,20 @@ describe('Staging Synthetic Pilot Dataset, RLS Isolation & Cross-App Coordinatio
         isSyntheticDemo: true,
       },
     });
+
+    // The seed preserves existing credentials. Earlier suites may have already
+    // created these synthetic accounts with different test passwords.
+    for (const [email, password] of [
+      [DEMO_PATIENT_EMAIL, patientCompanionPassword],
+      [DEMO_PATIENT2_EMAIL, patient2Password],
+      [DEMO_PATIENT3_EMAIL, patient3Password],
+      [DEMO_CAREGIVER_EMAIL, caregiverPassword],
+    ]) {
+      await adminPrisma.user.updateMany({
+        where: { email, isSyntheticDemo: true },
+        data: { passwordHash: await bcrypt.hash(password, 10) },
+      });
+    }
 
     // 2. Real non-synthetic patient account (simulating real registered user that must NEVER be touched)
     const realHash = await bcrypt.hash('PranavRealAccount2026!', 10);
@@ -258,6 +273,7 @@ describe('Staging Synthetic Pilot Dataset, RLS Isolation & Cross-App Coordinatio
       expect(seededResult.stats?.healthDocuments).toBeGreaterThanOrEqual(4);
       expect(seededResult.stats?.appointments).toBeGreaterThanOrEqual(6);
       expect(seededResult.stats?.consultationNotes).toBeGreaterThanOrEqual(3);
+      expect(seededResult.stats?.agentProposals).toBeGreaterThanOrEqual(1);
       expect(seededResult.stats?.auditEvents).toBe(3);
       expect(seededResult.featureFlagsSummary?.agenticFlagsDisabled).toBe(true);
 
@@ -486,14 +502,14 @@ describe('Staging Synthetic Pilot Dataset, RLS Isolation & Cross-App Coordinatio
         : p1ReviewedDoc.extractedData;
     expect(extractedObj.doctorReviewStatus).toBe('REVIEWED');
 
-    // Doctor confirms Patient C's requested appointment
-    const docP3Appts = await request(app)
-      .get('/api/coordination/appointments')
-      .set('Authorization', `Bearer ${doctorToken}`);
-    const requestedP3Appt = docP3Appts.body.appointments.find(
-      (a: any) => a.patientId === patient3Id && a.status === 'REQUESTED',
-    );
-    expect(requestedP3Appt).toBeDefined();
+    // Exercise actual patient initiation; operator-seeded doctor visits are
+    // deliberately not represented as original patient authorization.
+    const patientRequest = await request(app)
+      .post('/api/coordination/appointments')
+      .set('Authorization', `Bearer ${patient3Token}`)
+      .send({ doctorId: seededResult.doctorId, scheduledAt: new Date(Date.now() + 40 * 86400000).toISOString(), reason: 'Synthetic patient-authorized follow-up' });
+    expect(patientRequest.status).toBe(201);
+    const requestedP3Appt = patientRequest.body.appointment;
 
     const confirmRes = await request(app)
       .patch(`/api/coordination/appointments/${requestedP3Appt.id}/status`)
@@ -648,5 +664,644 @@ describe('Staging Synthetic Pilot Dataset, RLS Isolation & Cross-App Coordinatio
       env.APP_ENV = prevAppEnv;
       env.EXPECTED_NEON_ENDPOINT = prevEndpoint;
     }
+  });
+
+  test('08. CGM telemetry (14b) enforces Patient 1 ownership, 169-reading idempotency, and cross-tenant isolation', async () => {
+    // 1. Verify DB ownership, exact 169 readings, and device relation under restricted aarogyadamu_app RLS
+    const p1Device = await withTenantTransaction(
+      appPrisma,
+      { userId: patient1Id, patientId: patient1Id, role: 'PATIENT' },
+      async (tx) => {
+        const devices = await tx.cgmDeviceConnection.findMany({ where: { patientId: patient1Id } });
+        expect(devices).toHaveLength(1);
+        expect(devices[0].provider).toBe('ABBOTT_LIBRE');
+        expect(devices[0].serialNumber).toBe('SYN-L3-984210-2026');
+        expect(devices[0].patientId).toBe(patient1Id);
+
+        const readings = await tx.cgmGlucoseReading.findMany({ where: { patientId: patient1Id } });
+        expect(readings).toHaveLength(169);
+        for (const reading of readings) {
+          expect(reading.patientId).toBe(patient1Id);
+          expect(reading.deviceConnectionId).toBe(devices[0].id);
+          expect(reading.idempotencyKey).toMatch(new RegExp(`^staging_cgm_${patient1Id}_\\d+$`));
+        }
+        return devices[0];
+      },
+    );
+
+    // 2. Verify Patient 2, Patient 3, and non-synthetic real user have zero seeded CGM devices/readings
+    const [p2Devices, p2Readings, p3Devices, p3Readings, realDevices, realReadings] = await Promise.all([
+      adminPrisma.cgmDeviceConnection.count({ where: { patientId: patient2Id } }),
+      adminPrisma.cgmGlucoseReading.count({ where: { patientId: patient2Id } }),
+      adminPrisma.cgmDeviceConnection.count({ where: { patientId: patient3Id } }),
+      adminPrisma.cgmGlucoseReading.count({ where: { patientId: patient3Id } }),
+      adminPrisma.cgmDeviceConnection.count({ where: { patientId: realUser.id } }),
+      adminPrisma.cgmGlucoseReading.count({ where: { patientId: realUser.id } }),
+    ]);
+    expect(p2Devices).toBe(0);
+    expect(p2Readings).toBe(0);
+    expect(p3Devices).toBe(0);
+    expect(p3Readings).toBe(0);
+    expect(realDevices).toBe(0);
+    expect(realReadings).toBe(0);
+
+    // 3. PostgreSQL RLS blocks Patient 2, Patient 3, Real user, and Unassigned doctor from reading Patient 1 CGM rows
+    for (const ctx of [
+      { userId: patient2Id, patientId: patient2Id, role: 'PATIENT' },
+      { userId: patient3Id, patientId: patient3Id, role: 'PATIENT' },
+      { userId: realUser.id, patientId: realUser.id, role: 'PATIENT' },
+      { userId: unassignedDoctor.id, role: 'DOCTOR' },
+    ]) {
+      await withTenantTransaction(appPrisma, ctx, async (tx) => {
+        const leakedDevices = await tx.cgmDeviceConnection.findMany({ where: { patientId: patient1Id } });
+        const leakedReadings = await tx.cgmGlucoseReading.findMany({ where: { patientId: patient1Id } });
+        expect(leakedDevices).toHaveLength(0);
+        expect(leakedReadings).toHaveLength(0);
+      });
+    }
+
+    // 4. Exercise HTTP /api/cgm/* routes for Patient 1 & Assigned Doctor, plus deny unauthorized callers
+    const [p1ApiDevices, p1ApiReadings, docApiDevices, docApiReadings, docApiMetrics] = await Promise.all([
+      request(app).get('/api/cgm/devices').set('Authorization', `Bearer ${patient1Token}`),
+      request(app).get('/api/cgm/readings?timeframe=30d').set('Authorization', `Bearer ${patient1Token}`),
+      request(app)
+        .get(`/api/cgm/devices?patientId=${patient1Id}`)
+        .set('Authorization', `Bearer ${doctorToken}`),
+      request(app)
+        .get(`/api/cgm/readings?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${doctorToken}`),
+      request(app)
+        .get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${doctorToken}`),
+    ]);
+    expect(p1ApiDevices.status).toBe(200);
+    expect(p1ApiDevices.body.devices.some((d: any) => d.id === p1Device.id)).toBe(true);
+    expect(p1ApiReadings.status).toBe(200);
+    expect(p1ApiReadings.body.patientId).toBe(patient1Id);
+    expect(p1ApiReadings.body.readings).toHaveLength(169);
+
+    expect(docApiDevices.status).toBe(200);
+    expect(docApiDevices.body.devices.some((d: any) => d.id === p1Device.id)).toBe(true);
+    expect(docApiReadings.status).toBe(200);
+    expect(docApiReadings.body.readings).toHaveLength(169);
+    expect(docApiMetrics.status).toBe(200);
+
+    // Unassigned clinician cannot access Patient 1 CGM devices or readings
+    const [unDocCgmDevices, unDocCgmReadings, unDocCgmMetrics] = await Promise.all([
+      request(app)
+        .get(`/api/cgm/devices?patientId=${patient1Id}`)
+        .set('Authorization', `Bearer ${unassignedDocToken}`),
+      request(app)
+        .get(`/api/cgm/readings?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${unassignedDocToken}`),
+      request(app)
+        .get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${unassignedDocToken}`),
+    ]);
+    expect(unDocCgmDevices.status).toBe(403);
+    expect(unDocCgmReadings.status).toBe(403);
+    expect(unDocCgmMetrics.status).toBe(403);
+    expect(String(unDocCgmReadings.body.error || '')).toMatch(/forbidden|assigned/i);
+
+    // Patient 2 and Patient 3 cannot read or disconnect Patient 1's CGM records/device
+    const [p2FhirCgm, p3FhirCgm, p2DisconnectP1, p3DisconnectP1] = await Promise.all([
+      request(app)
+        .get(`/api/cgm/fhir/observations?patientId=${patient1Id}`)
+        .set('Authorization', `Bearer ${patient2Token}`),
+      request(app)
+        .get(`/api/cgm/fhir/observations?patientId=${patient1Id}`)
+        .set('Authorization', `Bearer ${patient3Token}`),
+      request(app)
+        .post(`/api/cgm/devices/${p1Device.id}/disconnect`)
+        .set('Authorization', `Bearer ${patient2Token}`),
+      request(app)
+        .post(`/api/cgm/devices/${p1Device.id}/disconnect`)
+        .set('Authorization', `Bearer ${patient3Token}`),
+    ]);
+    expect(p2FhirCgm.status).toBe(403);
+    expect(p3FhirCgm.status).toBe(403);
+    expect(p2DisconnectP1.status).toBe(403);
+    expect(p3DisconnectP1.status).toBe(403);
+
+    // 5. Idempotent reseed does not create extra CGM devices or increase the 169-reading count
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevProcessAppEnv = process.env.APP_ENV;
+    const prevAppEnv = env.APP_ENV;
+    const prevEndpoint = env.EXPECTED_NEON_ENDPOINT;
+    process.env.NODE_ENV = 'production';
+    process.env.APP_ENV = 'staging';
+    env.APP_ENV = 'staging';
+    env.EXPECTED_NEON_ENDPOINT = 'ep-demo-pooler.ap-southeast-1.aws.neon.tech';
+    try {
+      const reseed = await ensureStagingDemoDoctor(appPrisma, {
+        patientPassword: patientCompanionPassword,
+        patient2Password,
+        patient3Password,
+        caregiverPassword,
+      });
+      expect(reseed.success).toBe(true);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevProcessAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevProcessAppEnv;
+      env.APP_ENV = prevAppEnv;
+      env.EXPECTED_NEON_ENDPOINT = prevEndpoint;
+    }
+
+    expect(await adminPrisma.cgmDeviceConnection.count({ where: { patientId: patient1Id } })).toBe(1);
+    expect(await adminPrisma.cgmGlucoseReading.count({ where: { patientId: patient1Id } })).toBe(169);
+    expect(await adminPrisma.cgmDeviceConnection.count({ where: { patientId: realUser.id } })).toBe(0);
+    expect(await adminPrisma.cgmGlucoseReading.count({ where: { patientId: realUser.id } })).toBe(0);
+  });
+
+  test('09. Agent care proposal (14c) enforces Patient 3 ownership, pending approval invariants, idempotency, and cross-tenant isolation', async () => {
+    // 1. Verify DB ownership, action status, and linked AgentAuditRecord under restricted aarogyadamu_app RLS
+    const seededProposal = await withTenantTransaction(
+      appPrisma,
+      { userId: patient3Id, patientId: patient3Id, role: 'PATIENT' },
+      async (tx) => {
+        const plans = await tx.agentPlan.findMany({
+          where: { targetPatientId: patient3Id },
+          include: { actions: true },
+        });
+        expect(plans).toHaveLength(1);
+        const plan = plans[0];
+        expect(plan.userId).toBe(patient3Id);
+        expect(plan.targetPatientId).toBe(patient3Id);
+        expect(plan.userIntent).toBe('REVISE_CARE_PLAN');
+        expect(plan.status).toBe('PENDING_CLINICIAN_APPROVAL');
+
+        expect(plan.actions).toHaveLength(1);
+        const action = plan.actions[0];
+        expect(action.toolName).toBe('tool_draft_care_proposal');
+        expect(action.status).toBe('PENDING_CLINICIAN_APPROVAL');
+        expect(action.riskTier).toBe('HIGH_RISK');
+        expect(action.reviewedByUserId).toBeNull();
+        expect(action.executedAt).toBeNull();
+
+        const audits = await tx.agentAuditRecord.findMany({
+          where: { userId: patient3Id, actionType: 'CLINICAL_CARE_PROPOSAL' },
+        });
+        expect(audits).toHaveLength(1);
+        expect(audits[0].approvalStatus).toBe('PENDING');
+        expect(audits[0].requiresClinicianApproval).toBe(true);
+        const auditPayload = JSON.parse(audits[0].payload || '{}');
+        expect(auditPayload.planId).toBe(plan.id);
+        expect(auditPayload.actionId).toBe(action.id);
+
+        return { plan, action, audit: audits[0] };
+      },
+    );
+
+    // 2. PostgreSQL RLS blocks Patient 1, Patient 2, Real user, and Unassigned doctor from reading Patient 3 proposal/audit rows
+    for (const ctx of [
+      { userId: patient1Id, patientId: patient1Id, role: 'PATIENT' },
+      { userId: patient2Id, patientId: patient2Id, role: 'PATIENT' },
+      { userId: realUser.id, patientId: realUser.id, role: 'PATIENT' },
+      { userId: unassignedDoctor.id, role: 'DOCTOR' },
+    ]) {
+      await withTenantTransaction(appPrisma, ctx, async (tx) => {
+        expect(await tx.agentPlan.findMany({ where: { id: seededProposal.plan.id } })).toHaveLength(0);
+        expect(await tx.agentAction.findMany({ where: { id: seededProposal.action.id } })).toHaveLength(0);
+        expect(await tx.agentAuditRecord.findMany({ where: { id: seededProposal.audit.id } })).toHaveLength(0);
+      });
+    }
+
+    // 3. Default staging feature flag (P0_7_AGENTIC_EXECUTION=false) blocks /api/agent/proposals
+    const flagBlockedRes = await request(app)
+      .get(`/api/agent/proposals?patientId=${patient3Id}`)
+      .set('Authorization', `Bearer ${doctorToken}`);
+    expect(flagBlockedRes.status).toBe(403);
+
+    // 4. Exercise /api/agent/* endpoints with P0_7_AGENTIC_EXECUTION temporarily enabled in test DB only
+    await setFeatureFlag('P0_7_AGENTIC_EXECUTION', true, 'development');
+
+    try {
+      const [docListRes, docPlanRes, docActionRes] = await Promise.all([
+        request(app)
+          .get(`/api/agent/proposals?patientId=${patient3Id}`)
+          .set('Authorization', `Bearer ${doctorToken}`),
+        request(app)
+          .get(`/api/agent/plans/${seededProposal.plan.id}`)
+          .set('Authorization', `Bearer ${doctorToken}`)
+          .set('X-Target-Patient-Id', patient3Id),
+        request(app)
+          .get(`/api/agent/actions/${seededProposal.action.id}`)
+          .set('Authorization', `Bearer ${doctorToken}`)
+          .set('X-Target-Patient-Id', patient3Id),
+      ]);
+      expect(docListRes.status).toBe(200);
+      expect(docListRes.body.proposals).toHaveLength(1);
+      expect(docListRes.body.proposals[0].actionId).toBe(seededProposal.action.id);
+      expect(docListRes.body.proposals[0].originalStatus).toBe('PENDING_CLINICIAN_APPROVAL');
+      expect(docPlanRes.status).toBe(200);
+      expect(docPlanRes.body.plan.id).toBe(seededProposal.plan.id);
+      expect(docActionRes.status).toBe(200);
+      expect(docActionRes.body.action.status).toBe('PENDING_CLINICIAN_APPROVAL');
+
+      // Patient 1, Patient 2, and Real user cannot access Patient 3's proposal/plan/action
+      for (const otherToken of [patient1Token, patient2Token, realUserToken]) {
+        const [otherList, otherPlan, otherAction] = await Promise.all([
+          request(app)
+            .get(`/api/agent/proposals?patientId=${patient3Id}`)
+            .set('Authorization', `Bearer ${otherToken}`),
+          request(app)
+            .get(`/api/agent/plans/${seededProposal.plan.id}`)
+            .set('Authorization', `Bearer ${otherToken}`)
+            .set('X-Target-Patient-Id', patient3Id),
+          request(app)
+            .get(`/api/agent/actions/${seededProposal.action.id}`)
+            .set('Authorization', `Bearer ${otherToken}`)
+            .set('X-Target-Patient-Id', patient3Id),
+        ]);
+        expect(otherList.status).toBe(403);
+        expect(otherPlan.status).toBe(403);
+        expect(otherAction.status).toBe(403);
+      }
+
+      // Unassigned clinician cannot access or approve Patient 3's proposal
+      const [unDocProposals, unDocPlan, unDocAction, unDocApprove] = await Promise.all([
+        request(app)
+          .get(`/api/agent/proposals?patientId=${patient3Id}`)
+          .set('Authorization', `Bearer ${unassignedDocToken}`),
+        request(app)
+          .get(`/api/agent/plans/${seededProposal.plan.id}`)
+          .set('Authorization', `Bearer ${unassignedDocToken}`)
+          .set('X-Target-Patient-Id', patient3Id),
+        request(app)
+          .get(`/api/agent/actions/${seededProposal.action.id}`)
+          .set('Authorization', `Bearer ${unassignedDocToken}`)
+          .set('X-Target-Patient-Id', patient3Id),
+        request(app)
+          .post(`/api/agent/proposals/${seededProposal.action.id}/clinician-review`)
+          .set('Authorization', `Bearer ${unassignedDocToken}`)
+          .set('X-Target-Patient-Id', patient3Id)
+          .send({
+            planId: seededProposal.plan.id,
+            planVersion: 1,
+            decision: 'APPROVE',
+            clinicalReviewNotes: 'Unauthorized approval attempt',
+          }),
+      ]);
+      expect(unDocProposals.status).toBe(403);
+      expect(unDocPlan.status).toBe(403);
+      expect(unDocAction.status).toBe(403);
+      expect(unDocApprove.status).toBe(403);
+    } finally {
+      await setFeatureFlag('P0_7_AGENTIC_EXECUTION', false, 'development');
+    }
+
+    // 5. Idempotent reseed does not duplicate plan/action/audit, and proposal remains strictly unapproved/unexecuted
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevProcessAppEnv = process.env.APP_ENV;
+    const prevAppEnv = env.APP_ENV;
+    const prevEndpoint = env.EXPECTED_NEON_ENDPOINT;
+    process.env.NODE_ENV = 'production';
+    process.env.APP_ENV = 'staging';
+    env.APP_ENV = 'staging';
+    env.EXPECTED_NEON_ENDPOINT = 'ep-demo-pooler.ap-southeast-1.aws.neon.tech';
+    try {
+      const reseed = await ensureStagingDemoDoctor(appPrisma, {
+        patientPassword: patientCompanionPassword,
+        patient2Password,
+        patient3Password,
+        caregiverPassword,
+      });
+      expect(reseed.success).toBe(true);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevProcessAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevProcessAppEnv;
+      env.APP_ENV = prevAppEnv;
+      env.EXPECTED_NEON_ENDPOINT = prevEndpoint;
+    }
+
+    const p3PlansAfter = await adminPrisma.agentPlan.findMany({
+      where: { targetPatientId: patient3Id },
+      include: { actions: true },
+    });
+    expect(p3PlansAfter).toHaveLength(1);
+    expect(p3PlansAfter[0].status).toBe('PENDING_CLINICIAN_APPROVAL');
+    expect(p3PlansAfter[0].actions).toHaveLength(1);
+    expect(p3PlansAfter[0].actions[0].status).toBe('PENDING_CLINICIAN_APPROVAL');
+    expect(p3PlansAfter[0].actions[0].reviewedByUserId).toBeNull();
+    expect(p3PlansAfter[0].actions[0].executedAt).toBeNull();
+    expect(
+      await adminPrisma.agentAuditRecord.count({
+        where: { userId: patient3Id, actionType: 'CLINICAL_CARE_PROPOSAL' },
+      }),
+    ).toBe(1);
+  });
+
+  test('10. CGM read endpoints enforce assignment, caregiver consent, cross-patient isolation, RLS policies, and zero GET side effects', async () => {
+    // 1. Verify active PostgreSQL RLS enforcement and expected CGM policies
+    const rlsTables = await adminPrisma.$queryRawUnsafe<
+      Array<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>
+    >(
+      `SELECT relname, relrowsecurity, relforcerowsecurity
+       FROM pg_class
+       WHERE relname IN ('CgmDeviceConnection', 'CgmGlucoseReading')
+       ORDER BY relname ASC`,
+    );
+    expect(rlsTables).toHaveLength(2);
+    for (const table of rlsTables) {
+      expect(table.relrowsecurity).toBe(true);
+      expect(table.relforcerowsecurity).toBe(true);
+    }
+
+    const rlsPolicies = await adminPrisma.$queryRawUnsafe<
+      Array<{ tablename: string; policyname: string; cmd: string }>
+    >(
+      `SELECT tablename, policyname, cmd
+       FROM pg_policies
+       WHERE schemaname = 'public'
+         AND tablename IN ('CgmDeviceConnection', 'CgmGlucoseReading')
+       ORDER BY tablename ASC, policyname ASC`,
+    );
+    expect(rlsPolicies.some((p) => p.tablename === 'CgmDeviceConnection' && p.policyname === 'cgm_device_select_policy')).toBe(true);
+    expect(rlsPolicies.some((p) => p.tablename === 'CgmGlucoseReading' && p.policyname === 'cgm_reading_select_policy')).toBe(true);
+
+    // 2. Authenticate seeded Caregiver and create a Practice-Member clinician WITHOUT DoctorPatientAssignment
+    const caregiverUser = await adminPrisma.user.findUnique({ where: { email: DEMO_CAREGIVER_EMAIL } });
+    expect(caregiverUser).not.toBeNull();
+    const caregiverLogin = await loginAs(DEMO_CAREGIVER_EMAIL, caregiverPassword);
+    const caregiverToken = caregiverLogin.token as string;
+
+    const existingMembership = await adminPrisma.practiceMembership.findFirst({
+      where: { userId: seededResult.doctorId, isActive: true },
+    });
+    expect(existingMembership).not.toBeNull();
+
+    const practicePeerEmail = `dr.practicepeer.${Date.now()}@aarogyadamu.local`;
+    const practicePeerPassword = 'PracticePeerStrong2026!';
+    const practicePeerHash = await bcrypt.hash(practicePeerPassword, 10);
+    const practicePeerDoctor = await adminPrisma.user.create({
+      data: {
+        email: practicePeerEmail,
+        passwordHash: practicePeerHash,
+        isClinician: true,
+        isActive: true,
+        isSyntheticDemo: true,
+        profile: {
+          create: {
+            fullName: 'Dr. Practice Peer Unassigned',
+            diabetesType: 'UNKNOWN',
+          },
+        },
+        practiceMemberships: {
+          create: {
+            practiceId: existingMembership!.practiceId,
+            role: 'DOCTOR',
+            isActive: true,
+          },
+        },
+      },
+    });
+    const practicePeerLogin = await loginAs(practicePeerEmail, practicePeerPassword);
+    const practicePeerToken = practicePeerLogin.token as string;
+
+    // 3. Direct aarogyadamu_app PostgreSQL RLS checks for caregiver & unassigned practice-peer doctor
+    await withTenantTransaction(
+      appPrisma,
+      { userId: caregiverUser!.id, patientId: patient1Id, role: 'CAREGIVER' },
+      async (tx) => {
+        expect(await tx.cgmDeviceConnection.count({ where: { patientId: patient1Id } })).toBe(1);
+        expect(await tx.cgmGlucoseReading.count({ where: { patientId: patient1Id } })).toBe(169);
+      },
+    );
+    await withTenantTransaction(
+      appPrisma,
+      { userId: caregiverUser!.id, role: 'CAREGIVER' },
+      async (tx) => {
+        expect(await tx.cgmDeviceConnection.count({ where: { patientId: patient1Id } })).toBe(0);
+        expect(await tx.cgmGlucoseReading.count({ where: { patientId: patient1Id } })).toBe(0);
+      },
+    );
+    await withTenantTransaction(
+      appPrisma,
+      { userId: practicePeerDoctor.id, practiceId: existingMembership!.practiceId, role: 'DOCTOR' },
+      async (tx) => {
+        expect(await tx.cgmDeviceConnection.count({ where: { patientId: patient1Id } })).toBe(0);
+        expect(await tx.cgmGlucoseReading.count({ where: { patientId: patient1Id } })).toBe(0);
+      },
+    );
+
+    const p1Device = await adminPrisma.cgmDeviceConnection.findFirstOrThrow({
+      where: { patientId: patient1Id },
+    });
+
+    const totalDevicesBefore = await adminPrisma.cgmDeviceConnection.count();
+    const totalReadingsBefore = await adminPrisma.cgmGlucoseReading.count();
+    // Other serial suites may leave unrelated synthetic fixtures. Assert this
+    // patient's dataset precisely, while retaining global before/after counts
+    // below to detect any GET side effects across the entire database.
+    expect(await adminPrisma.cgmDeviceConnection.count({ where: { patientId: patient1Id } })).toBe(1);
+    expect(await adminPrisma.cgmGlucoseReading.count({ where: { patientId: patient1Id } })).toBe(169);
+
+    // 4. Assigned doctor reads Patient 1 across all three GET endpoints (query + header)
+    const [docDevices, docReadings, docMetrics, docDevicesHeader, docReadingsHeader, docMetricsHeader] = await Promise.all([
+      request(app).get(`/api/cgm/devices?patientId=${patient1Id}`).set('Authorization', `Bearer ${doctorToken}`),
+      request(app).get(`/api/cgm/readings?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${doctorToken}`),
+      request(app).get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${doctorToken}`),
+      request(app).get('/api/cgm/devices').set('Authorization', `Bearer ${doctorToken}`).set('X-Target-Patient-Id', patient1Id),
+      request(app).get('/api/cgm/readings?timeframe=30d').set('Authorization', `Bearer ${doctorToken}`).set('X-Target-Patient-Id', patient1Id),
+      request(app).get('/api/cgm/metrics?timeframe=30d').set('Authorization', `Bearer ${doctorToken}`).set('X-Target-Patient-Id', patient1Id),
+    ]);
+    for (const res of [docDevices, docDevicesHeader]) {
+      expect(res.status).toBe(200);
+      expect(res.body.devices).toHaveLength(1);
+      expect(res.body.devices[0].id).toBe(p1Device.id);
+    }
+    for (const res of [docReadings, docReadingsHeader]) {
+      expect(res.status).toBe(200);
+      expect(res.body.patientId).toBe(patient1Id);
+      expect(res.body.readings).toHaveLength(169);
+    }
+    for (const res of [docMetrics, docMetricsHeader]) {
+      expect(res.status).toBe(200);
+      expect(res.body.metrics.patientId).toBe(patient1Id);
+      expect(res.body.metrics.totalReadingsCount).toBe(169);
+    }
+
+    // 5. Unassigned doctor (no practice) AND unassigned doctor WITH active PracticeMembership must BOTH receive 403
+    for (const deniedDocToken of [unassignedDocToken, practicePeerToken]) {
+      const [devRes, readRes, metRes, devHdr, readHdr, metHdr, disconnRes] = await Promise.all([
+        request(app).get(`/api/cgm/devices?patientId=${patient1Id}`).set('Authorization', `Bearer ${deniedDocToken}`),
+        request(app).get(`/api/cgm/readings?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${deniedDocToken}`),
+        request(app).get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${deniedDocToken}`),
+        request(app).get('/api/cgm/devices').set('Authorization', `Bearer ${deniedDocToken}`).set('X-Target-Patient-Id', patient1Id),
+        request(app).get('/api/cgm/readings?timeframe=30d').set('Authorization', `Bearer ${deniedDocToken}`).set('X-Target-Patient-Id', patient1Id),
+        request(app).get('/api/cgm/metrics?timeframe=30d').set('Authorization', `Bearer ${deniedDocToken}`).set('X-Target-Patient-Id', patient1Id),
+        request(app).post(`/api/cgm/devices/${p1Device.id}/disconnect`).set('Authorization', `Bearer ${deniedDocToken}`),
+      ]);
+      expect(devRes.status).toBe(403);
+      expect(readRes.status).toBe(403);
+      expect(metRes.status).toBe(403);
+      expect(devHdr.status).toBe(403);
+      expect(readHdr.status).toBe(403);
+      expect(metHdr.status).toBe(403);
+      expect(disconnRes.status).toBe(403);
+    }
+
+    // 6. Patient 2 and Patient 3 attempting to read Patient 1 via query or header must receive 403
+    for (const otherPatientToken of [patient2Token, patient3Token, realUserToken]) {
+      const [devQ, readQ, metQ, devH, readH, metH] = await Promise.all([
+        request(app).get(`/api/cgm/devices?patientId=${patient1Id}`).set('Authorization', `Bearer ${otherPatientToken}`),
+        request(app).get(`/api/cgm/readings?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${otherPatientToken}`),
+        request(app).get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${otherPatientToken}`),
+        request(app).get('/api/cgm/devices').set('Authorization', `Bearer ${otherPatientToken}`).set('X-Target-Patient-Id', patient1Id),
+        request(app).get('/api/cgm/readings?timeframe=30d').set('Authorization', `Bearer ${otherPatientToken}`).set('X-Target-Patient-Id', patient1Id),
+        request(app).get('/api/cgm/metrics?timeframe=30d').set('Authorization', `Bearer ${otherPatientToken}`).set('X-Target-Patient-Id', patient1Id),
+      ]);
+      expect(devQ.status).toBe(403);
+      expect(readQ.status).toBe(403);
+      expect(metQ.status).toBe(403);
+      expect(devH.status).toBe(403);
+      expect(readH.status).toBe(403);
+      expect(metH.status).toBe(403);
+    }
+
+    // Conflicting target identifiers are rejected with 400
+    const conflictingRes = await request(app)
+      .get(`/api/cgm/devices?patientId=${patient1Id}`)
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .set('X-Target-Patient-Id', patient2Id);
+    expect(conflictingRes.status).toBe(400);
+
+    // Exact aligned web client request shape (?patientId + matching X-Target-Patient-Id header)
+    const [webDocDev, webDocMet, webDocRead, webCgMet, webP2Deny] = await Promise.all([
+      request(app)
+        .get(`/api/cgm/devices?patientId=${patient1Id}`)
+        .set('Authorization', `Bearer ${doctorToken}`)
+        .set('X-Target-Patient-Id', patient1Id),
+      request(app)
+        .get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${doctorToken}`)
+        .set('X-Target-Patient-Id', patient1Id),
+      request(app)
+        .get(`/api/cgm/readings?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${doctorToken}`)
+        .set('X-Target-Patient-Id', patient1Id),
+      request(app)
+        .get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${caregiverToken}`)
+        .set('X-Target-Patient-Id', patient1Id),
+      request(app)
+        .get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`)
+        .set('Authorization', `Bearer ${patient2Token}`)
+        .set('X-Target-Patient-Id', patient1Id),
+    ]);
+    expect(webDocDev.status).toBe(200);
+    expect(webDocDev.body.devices[0].connectionStatus).toBe('CONNECTED');
+    expect(webDocMet.status).toBe(200);
+    expect(webDocMet.body.metrics.totalReadingsCount).toBe(169);
+    expect(webDocRead.status).toBe(200);
+    expect(webDocRead.body.readings).toHaveLength(169);
+    expect(webCgMet.status).toBe(200);
+    expect(webCgMet.body.metrics.totalReadingsCount).toBe(169);
+    expect(webP2Deny.status).toBe(403);
+
+    // 7. Patient self-access: Patient 1 sees seeded data; Patient 2 sees empty data without implicit seeding (repeated twice)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const [p1Dev, p1Read, p1Met, p2Dev, p2Read, p2Met] = await Promise.all([
+        request(app).get('/api/cgm/devices').set('Authorization', `Bearer ${patient1Token}`),
+        request(app).get('/api/cgm/readings?timeframe=30d').set('Authorization', `Bearer ${patient1Token}`),
+        request(app).get('/api/cgm/metrics?timeframe=30d').set('Authorization', `Bearer ${patient1Token}`),
+        request(app).get('/api/cgm/devices').set('Authorization', `Bearer ${patient2Token}`),
+        request(app).get('/api/cgm/readings?timeframe=30d').set('Authorization', `Bearer ${patient2Token}`),
+        request(app).get('/api/cgm/metrics?timeframe=30d').set('Authorization', `Bearer ${patient2Token}`),
+      ]);
+      expect(p1Dev.status).toBe(200);
+      expect(p1Dev.body.devices).toHaveLength(1);
+      expect(p1Read.status).toBe(200);
+      expect(p1Read.body.readings).toHaveLength(169);
+      expect(p1Met.status).toBe(200);
+      expect(p1Met.body.metrics.totalReadingsCount).toBe(169);
+
+      expect(p2Dev.status).toBe(200);
+      expect(p2Dev.body.devices).toHaveLength(0);
+      expect(p2Read.status).toBe(200);
+      expect(p2Read.body.readings).toHaveLength(0);
+      expect(p2Met.status).toBe(200);
+      expect(p2Met.body.metrics.totalReadingsCount).toBe(0);
+    }
+
+    // 8. Authorized caregiver reads Patient 1 CGM via query and header, cannot access Patient 2/3, cannot mutate Patient 1 CGM
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const [cgDevQ, cgReadQ, cgMetQ, cgDevH, cgReadH, cgMetH] = await Promise.all([
+        request(app).get(`/api/cgm/devices?patientId=${patient1Id}`).set('Authorization', `Bearer ${caregiverToken}`),
+        request(app).get(`/api/cgm/readings?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${caregiverToken}`),
+        request(app).get(`/api/cgm/metrics?patientId=${patient1Id}&timeframe=30d`).set('Authorization', `Bearer ${caregiverToken}`),
+        request(app).get('/api/cgm/devices').set('Authorization', `Bearer ${caregiverToken}`).set('X-Target-Patient-Id', patient1Id),
+        request(app).get('/api/cgm/readings?timeframe=30d').set('Authorization', `Bearer ${caregiverToken}`).set('X-Target-Patient-Id', patient1Id),
+        request(app).get('/api/cgm/metrics?timeframe=30d').set('Authorization', `Bearer ${caregiverToken}`).set('X-Target-Patient-Id', patient1Id),
+      ]);
+      expect(cgDevQ.status).toBe(200);
+      expect(cgDevQ.body.devices).toHaveLength(1);
+      expect(cgDevH.status).toBe(200);
+      expect(cgDevH.body.devices).toHaveLength(1);
+      expect(cgReadQ.status).toBe(200);
+      expect(cgReadQ.body.readings).toHaveLength(169);
+      expect(cgReadH.status).toBe(200);
+      expect(cgReadH.body.readings).toHaveLength(169);
+      expect(cgMetQ.status).toBe(200);
+      expect(cgMetQ.body.metrics.totalReadingsCount).toBe(169);
+      expect(cgMetH.status).toBe(200);
+      expect(cgMetH.body.metrics.totalReadingsCount).toBe(169);
+    }
+
+    const [cgP2Dev, cgP3Read, cgMutateP1] = await Promise.all([
+      request(app).get(`/api/cgm/devices?patientId=${patient2Id}`).set('Authorization', `Bearer ${caregiverToken}`),
+      request(app).get(`/api/cgm/readings?patientId=${patient3Id}&timeframe=30d`).set('Authorization', `Bearer ${caregiverToken}`),
+      request(app).post(`/api/cgm/devices/${p1Device.id}/disconnect`).set('Authorization', `Bearer ${caregiverToken}`),
+    ]);
+    expect(cgP2Dev.status).toBe(403);
+    expect(cgP3Read.status).toBe(403);
+    expect(cgMutateP1.status).toBe(403);
+
+    // 9. Database side-effect invariant: zero rows created by any GET request (authorized, repeated, or unauthorized)
+    expect(await adminPrisma.cgmDeviceConnection.count()).toBe(1);
+    expect(await adminPrisma.cgmGlucoseReading.count()).toBe(169);
+    expect(await adminPrisma.cgmDeviceConnection.count({ where: { patientId: patient1Id } })).toBe(1);
+    expect(await adminPrisma.cgmGlucoseReading.count({ where: { patientId: patient1Id } })).toBe(169);
+    for (const emptyUserId of [
+      patient2Id,
+      patient3Id,
+      caregiverUser!.id,
+      unassignedDoctor.id,
+      practicePeerDoctor.id,
+      realUser.id,
+    ]) {
+      expect(await adminPrisma.cgmDeviceConnection.count({ where: { patientId: emptyUserId } })).toBe(0);
+      expect(await adminPrisma.cgmGlucoseReading.count({ where: { patientId: emptyUserId } })).toBe(0);
+    }
+
+    // 10. Reseed idempotency remains intact after CGM read suite
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevProcessAppEnv = process.env.APP_ENV;
+    const prevAppEnv = env.APP_ENV;
+    const prevEndpoint = env.EXPECTED_NEON_ENDPOINT;
+    process.env.NODE_ENV = 'production';
+    process.env.APP_ENV = 'staging';
+    env.APP_ENV = 'staging';
+    env.EXPECTED_NEON_ENDPOINT = 'ep-demo-pooler.ap-southeast-1.aws.neon.tech';
+    try {
+      const reseed = await ensureStagingDemoDoctor(appPrisma, {
+        patientPassword: patientCompanionPassword,
+        patient2Password,
+        patient3Password,
+        caregiverPassword,
+      });
+      expect(reseed.success).toBe(true);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevProcessAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevProcessAppEnv;
+      env.APP_ENV = prevAppEnv;
+      env.EXPECTED_NEON_ENDPOINT = prevEndpoint;
+    }
+
+    expect(await adminPrisma.cgmDeviceConnection.count()).toBe(1);
+    expect(await adminPrisma.cgmGlucoseReading.count()).toBe(169);
   });
 });

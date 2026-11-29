@@ -111,64 +111,61 @@ export default function HomeScreen() {
 
   const loadDashboardData = useCallback(async () => {
     try {
-      const activeRole = await getSelectedMobileRole();
-      if (activeRole) setRole(activeRole);
+      const [
+        roleResult,
+        dashboardResult,
+        medsResult,
+        tasksResult,
+        timelineResult,
+        notifResult,
+      ] = await Promise.allSettled([
+        getSelectedMobileRole(),
+        mobileApiFetch<{
+          profile?: any;
+          recentObservations?: any[];
+        }>('/dashboard'),
+        medicationApi.getMedications({ status: 'ACTIVE' }),
+        mobileApiFetch<{ tasks: CareTaskItem[] }>('/tasks'),
+        mobileApiFetch<{ events: any[] }>('/timeline'),
+        mobileApiFetch<{ unreadCount: number }>('/notifications?isRead=false'),
+      ]);
 
-      // 1. Fetch Profile
-      try {
-        const profileRes = await mobileApiFetch<{ profile?: any; user?: any }>('/profile');
-        const pName = profileRes?.profile?.fullName || profileRes?.user?.fullName || 'Patient';
-        setPatient({
-          name: pName,
-          diabetesType: profileRes?.profile?.diabetesType || 'Type 2 Diabetes',
-          primaryClinician: profileRes?.profile?.primaryClinician || 'Dr. Rupam Choudhary (Diabetologist)',
-        });
-      } catch {
-        // Fallback profile if offline
+      if (roleResult.status === 'fulfilled' && roleResult.value) {
+        setRole(roleResult.value);
       }
 
-      // 2. Fetch Latest Blood Glucose
-      try {
-        const obsRes = await mobileApiFetch<{ observations: any[] }>('/observations?type=BLOOD_GLUCOSE&limit=1');
-        if (obsRes?.observations && obsRes.observations.length > 0) {
-          const obs = obsRes.observations[0];
-          setLatestReading({
-            id: obs.id,
-            numericValue: obs.numericValue,
-            unit: obs.unit || 'mg/dL',
-            context: obs.context || 'FASTING',
-            clinicalFlag: obs.clinicalFlag || 'NORMAL',
-            observedAt: obs.observedAt || obs.createdAt,
+      if (dashboardResult.status === 'fulfilled' && dashboardResult.value) {
+        const dash = dashboardResult.value;
+        if (dash.profile) {
+          setPatient({
+            name: dash.profile?.fullName || 'Patient',
+            diabetesType: dash.profile?.diabetesType || 'Type 2 Diabetes',
+            primaryClinician: dash.profile?.primaryClinician || 'Unassigned',
           });
         }
-      } catch {
-        // Ignore observation fetch error
-      }
-
-      // 3. Fetch Medications for Next Action
-      try {
-        const meds = await medicationApi.getMedications({ status: 'ACTIVE' });
-        if (meds && meds.length > 0) {
-          setNextMedication(meds[0]);
+        const latestGlucose = (dash.recentObservations || []).find((o: any) => o.type === 'BLOOD_GLUCOSE') || dash.recentObservations?.[0];
+        if (latestGlucose) {
+          setLatestReading({
+            id: latestGlucose.id,
+            numericValue: latestGlucose.numericValue,
+            unit: latestGlucose.unit || 'mg/dL',
+            context: latestGlucose.context || 'FASTING',
+            clinicalFlag: latestGlucose.clinicalFlag || 'NORMAL',
+            observedAt: latestGlucose.observedAt || latestGlucose.createdAt,
+          });
         }
-      } catch {
-        // Ignore med fetch error
       }
 
-      // 4. Fetch Care Tasks
-      try {
-        const taskRes = await mobileApiFetch<{ tasks: CareTaskItem[] }>('/tasks');
-        if (taskRes?.tasks) {
-          setTasks(taskRes.tasks);
-        }
-      } catch {
-        // Ignore task fetch error
+      if (medsResult.status === 'fulfilled' && medsResult.value && medsResult.value.length > 0) {
+        setNextMedication(medsResult.value[0]);
       }
 
-      // 5. Fetch Latest Doctor Consultation Summary from the authenticated backend
-      try {
-        const timelineRes = await mobileApiFetch<{ events: any[] }>('/timeline');
-        const noteEvent = timelineRes?.events?.find((e: any) => e.eventType === 'CONSULTATION_NOTE');
+      if (tasksResult.status === 'fulfilled' && tasksResult.value?.tasks) {
+        setTasks(tasksResult.value.tasks);
+      }
+
+      if (timelineResult.status === 'fulfilled') {
+        const noteEvent = timelineResult.value?.events?.find((e: any) => e.eventType === 'CONSULTATION_NOTE');
         if (noteEvent) {
           setDoctorNote({
             id: noteEvent.id,
@@ -178,16 +175,10 @@ export default function HomeScreen() {
             plan: noteEvent.details,
           });
         }
-      } catch {
-        // Ignore missing consultation metadata; the backend is the source of truth.
       }
 
-      // 6. Fetch Unread Notifications
-      try {
-        const notifRes = await mobileApiFetch<{ unreadCount: number }>('/notifications?isRead=false');
-        setUnreadNotifications(notifRes?.unreadCount || 0);
-      } catch {
-        // Ignore notifications error
+      if (notifResult.status === 'fulfilled') {
+        setUnreadNotifications(notifResult.value?.unreadCount || 0);
       }
     } finally {
       setLoading(false);
@@ -298,7 +289,7 @@ export default function HomeScreen() {
             />
             <Text style={styles.protocolHeaderTitle}>AarogyaDamu</Text>
           </View>
-          <Text style={styles.protocolHeaderLabel}>SMARTER CARE. CONNECTED.</Text>
+          <Text style={styles.protocolHeaderLabel} numberOfLines={1}>YOUR PERSONAL DIABETES MANAGEMENT COMPANION</Text>
         </View>
 
         <TouchableOpacity

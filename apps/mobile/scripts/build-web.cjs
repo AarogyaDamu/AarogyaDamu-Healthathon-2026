@@ -2,15 +2,14 @@ const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
 const mobileDir = path.resolve(__dirname, '..');
-const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+const expoCli = require.resolve('expo/bin/cli');
 
 const result = spawnSync(
-  npxCmd,
-  ['expo', 'export', '--platform', 'web', '--clear'],
+  process.execPath,
+  [expoCli, 'export', '--platform', 'web', '--clear'],
   {
     cwd: mobileDir,
     stdio: 'inherit',
-    shell: true,
     env: {
       ...process.env,
       EXPO_NO_TELEMETRY: '1',

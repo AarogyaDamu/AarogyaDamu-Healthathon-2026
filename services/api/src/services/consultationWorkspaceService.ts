@@ -154,44 +154,7 @@ export class ConsultationWorkspaceService {
     });
 
     if (!assignment) {
-      // Check if there is an active valid appointment with this doctor or within the practice
-      const appointment = input.appointmentId
-        ? await prisma.appointment.findFirst({
-            where: {
-              id: input.appointmentId,
-              patientId: input.patientId,
-              status: { in: ['CONFIRMED', 'REQUESTED', 'RESCHEDULED', 'COMPLETED'] },
-              AND: [{ status: { notIn: ['CANCELLED', 'REJECTED'] } }],
-            },
-          })
-        : await prisma.appointment.findFirst({
-            where: {
-              doctorId: doctorUserId,
-              patientId: input.patientId,
-              status: { in: ['CONFIRMED', 'REQUESTED', 'RESCHEDULED', 'COMPLETED'] },
-              AND: [{ status: { notIn: ['CANCELLED', 'REJECTED'] } }],
-            },
-          });
-
-      if (!appointment) {
-        // Check if patient is assigned to any doctor in this practice
-        const practiceDoctors = await prisma.practiceMembership.findMany({
-          where: { practiceId, isActive: true, role: { in: ['OWNER', 'DOCTOR'] } },
-          select: { userId: true },
-        });
-        const doctorIds = practiceDoctors.map((d) => d.userId);
-        const practiceAssignment = await prisma.doctorPatientAssignment.findFirst({
-          where: {
-            doctorId: { in: doctorIds },
-            patientId: input.patientId,
-            status: 'ACTIVE',
-          },
-        });
-
-        if (!practiceAssignment) {
-          throw new Error('Unauthorized: Clinician is not actively assigned to this patient');
-        }
-      }
+      throw new Error('Unauthorized: Clinician is not actively assigned to this patient');
     }
 
     // Build structured SOAP clinical note text
@@ -231,6 +194,15 @@ export class ConsultationWorkspaceService {
     const now = new Date();
 
     const result = await prisma.$transaction(async (tx) => {
+      // Recheck the finalizing clinician's own relationship in the write
+      // transaction, including when the caller supplied an appointment ID.
+      const relationships = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM public."DoctorPatientAssignment"
+        WHERE "doctorId" = ${doctorUserId} AND "patientId" = ${input.patientId}
+          AND status = 'ACTIVE'`;
+      if (relationships.length !== 1) {
+        throw new Error('Unauthorized: Clinician is not actively assigned to this patient');
+      }
       // Create ConsultationNote in DRAFT status so clinical items can be attached
       const note = await tx.consultationNote.create({
         data: {
@@ -362,27 +334,6 @@ export class ConsultationWorkspaceService {
             },
           });
         }
-      }
-
-      // Ensure active doctor-patient assignment
-      const existingAssignment = await tx.doctorPatientAssignment.findFirst({
-        where: { doctorId: doctorUserId, patientId: input.patientId },
-      });
-
-      if (!existingAssignment) {
-        await tx.doctorPatientAssignment.create({
-          data: {
-            doctorId: doctorUserId,
-            patientId: input.patientId,
-            status: 'ACTIVE',
-            activatedAt: now,
-          },
-        });
-      } else if (existingAssignment.status !== 'ACTIVE') {
-        await tx.doctorPatientAssignment.update({
-          where: { id: existingAssignment.id },
-          data: { status: 'ACTIVE', activatedAt: now },
-        });
       }
 
       // Finalize and approve note once all prescription items, schedules and care tasks are attached

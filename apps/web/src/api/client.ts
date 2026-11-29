@@ -12,6 +12,14 @@ import type {
   JourneyProgressSummary,
   HealthInsight,
   JourneyMilestoneItem,
+  CgmDevicesResponse,
+  ConnectCgmDevicePayload,
+  CgmDeviceMutationResponse,
+  CgmReadingsResponse,
+  CgmMetricsResponse,
+  CgmUploadCsvResponse,
+  CgmTimeframe,
+  CgmTargetRangeType,
 } from './types';
 
 const viteEnv = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
@@ -53,15 +61,83 @@ const CSRF_STORAGE_KEY = 'aarogyadamu_csrf_token';
 let inMemoryAccessToken: string | null = null;
 let refreshInProgress: Promise<string | null> | null = null;
 
+export const WEB_STANDARD_TIMEOUT_MS = 25000;
+export const WEB_AUTH_TIMEOUT_MS = 65000;
+export const WEB_LONG_RUNNING_TIMEOUT_MS = 65000;
+const WEB_SLOW_REQUEST_NOTICE_MS = 2500;
+
 export class ApiError extends Error {
+  public retryAfterSeconds?: number;
+  public requestId?: string;
+
   constructor(
     public status: number,
     message: string,
-    public data?: unknown
+    public data?: unknown,
+    extra: { retryAfterSeconds?: number; requestId?: string } = {}
   ) {
     super(message);
     this.name = 'ApiError';
+    this.retryAfterSeconds = extra.retryAfterSeconds;
+    this.requestId = extra.requestId;
   }
+}
+
+export function extractRetryAfterSeconds(
+  headers?: { get?: (name: string) => string | null } | null,
+  body?: unknown,
+): number | undefined {
+  const rec = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+  if (rec && typeof rec.retryAfterSeconds === 'number' && Number.isFinite(rec.retryAfterSeconds) && rec.retryAfterSeconds > 0) {
+    return Math.ceil(rec.retryAfterSeconds);
+  }
+  const retryAfter = headers?.get?.('Retry-After') || headers?.get?.('retry-after');
+  if (retryAfter) {
+    const numeric = Number(retryAfter);
+    if (Number.isFinite(numeric) && numeric > 0) return Math.ceil(numeric);
+    const parsedDate = Date.parse(retryAfter);
+    if (!Number.isNaN(parsedDate)) {
+      const diff = Math.ceil((parsedDate - Date.now()) / 1000);
+      if (diff > 0) return diff;
+    }
+  }
+  const rateLimitReset = headers?.get?.('RateLimit-Reset') || headers?.get?.('ratelimit-reset');
+  if (rateLimitReset) {
+    const numeric = Number(rateLimitReset);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      if (numeric > 1_000_000_000) {
+        const diff = Math.ceil(numeric - Date.now() / 1000);
+        return diff > 0 ? diff : undefined;
+      }
+      return Math.ceil(numeric);
+    }
+  }
+  return undefined;
+}
+
+export function resolveWebRequestTimeoutMs(
+  targetPath: string,
+  isFormData: boolean,
+  explicitTimeoutMs?: number,
+): number {
+  if (typeof explicitTimeoutMs === 'number' && explicitTimeoutMs > 0) {
+    return explicitTimeoutMs;
+  }
+  if (isFormData || targetPath.includes('/recordings')) {
+    return WEB_LONG_RUNNING_TIMEOUT_MS;
+  }
+  if (
+    targetPath.includes('/auth/login') ||
+    targetPath.includes('/auth/refresh') ||
+    targetPath.includes('/auth/me')
+  ) {
+    return WEB_AUTH_TIMEOUT_MS;
+  }
+  return WEB_STANDARD_TIMEOUT_MS;
+}
+
+function generateWebRequestId(): string {
+  return `dc-web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 export function getCsrfToken(): string | null {
   if (typeof document !== 'undefined') {
@@ -183,6 +259,7 @@ export function setActiveTargetPatientId(patientId: string | null): void {
 export interface WebApiFetchOptions extends RequestInit {
   timeoutMs?: number;
   responseType?: 'json' | 'blob';
+  onSlowRequest?: () => void;
 }
 
 export async function refreshAccessToken(): Promise<string | null> {
@@ -193,7 +270,7 @@ export async function refreshAccessToken(): Promise<string | null> {
 
   refreshInProgress = (async () => {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const timeoutId = setTimeout(() => controller.abort(), WEB_AUTH_TIMEOUT_MS);
     const csrfToken = getCsrfToken();
     const legacyRefreshToken = getStoredRefreshToken();
 
@@ -282,9 +359,12 @@ export async function apiFetch<T>(
   const csrfToken = getCsrfToken();
 
   const isFormData = options.body instanceof FormData;
+  const requestId =
+    ((options.headers as Record<string, string>)?.['X-Request-Id']) || generateWebRequestId();
   const headers: Record<string, string> = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     'X-Aarogyadamu-Environment': viteEnv.VITE_APP_ENV || 'development',
+    'X-Request-Id': requestId,
     ...((options.headers as Record<string, string>) || {}),
   };
 
@@ -302,12 +382,12 @@ export async function apiFetch<T>(
   const normalizedEndpoint = cleanEndpoint.replace(/^\/api(\/|$)/i, '$1');
   const targetPath = normalizedEndpoint.startsWith('/') ? normalizedEndpoint : `/${normalizedEndpoint}`;
 
-  // Standard 15-second request timeout; 60 seconds for long uploads/audio
-  const isLongRunning = targetPath.includes('/recordings') || isFormData;
-  const timeoutMs = options.timeoutMs ?? (isLongRunning ? 60000 : 15000);
+  // Use 65s timeout for auth & cold-start paths so free-tier service wakes succeed cleanly
+  const timeoutMs = resolveWebRequestTimeoutMs(targetPath, isFormData, options.timeoutMs);
 
   let controller: AbortController | null = null;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let slowTimerId: ReturnType<typeof setTimeout> | null = null;
   let signal = options.signal;
 
   if (!signal) {
@@ -318,18 +398,30 @@ export async function apiFetch<T>(
     }, timeoutMs);
   }
 
+  if (typeof options.onSlowRequest === 'function') {
+    slowTimerId = setTimeout(() => {
+      options.onSlowRequest?.();
+    }, WEB_SLOW_REQUEST_NOTICE_MS);
+  }
+
   let response: Response;
+  const { onSlowRequest: _omitSlowCb, timeoutMs: _omitTimeout, responseType: _omitRespType, ...fetchOptions } = options;
 
   try {
     response = await fetch(`${API_BASE}${targetPath}`, {
-      ...options,
+      ...fetchOptions,
       credentials: 'include',
       headers,
       signal,
     });
   } catch (error: unknown) {
     if ((error as any)?.name === 'AbortError' || signal?.aborted) {
-      throw new ApiError(408, `Request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your connection and try again.`);
+      throw new ApiError(
+        408,
+        `Request timed out after ${Math.round(timeoutMs / 1000)} seconds. Please check your connection and try again.`,
+        undefined,
+        { requestId },
+      );
     }
     const errorMsg =
       error instanceof Error ? error.message : 'Unknown network failure';
@@ -338,10 +430,13 @@ export async function apiFetch<T>(
         detail: { message: errorMsg },
       })
     );
-    throw new ApiError(0, 'Unable to connect to the AarogyaDamu server.');
+    throw new ApiError(0, 'Unable to connect to the Diabetes Care server.', undefined, { requestId });
   } finally {
     if (timeoutId) {
       clearTimeout(timeoutId);
+    }
+    if (slowTimerId) {
+      clearTimeout(slowTimerId);
     }
   }
 
@@ -371,7 +466,7 @@ export async function apiFetch<T>(
       if (refreshedToken) {
         try {
           response = await fetch(`${API_BASE}${targetPath}`, {
-            ...options,
+            ...fetchOptions,
             credentials: 'include',
             headers: { ...headers, Authorization: `Bearer ${refreshedToken}` },
             signal,
@@ -472,8 +567,17 @@ export async function apiFetch<T>(
               ? errorData
               : politeStatusDefaults[response.status] || `Unable to complete request (${response.status})`);
 
-    // Soften hard error language
-    if (rawMessage.toLowerCase().includes('too many requests') || rawMessage.includes('429')) {
+    const retryAfterSeconds =
+      response.status === 429
+        ? extractRetryAfterSeconds(response.headers, errorData)
+        : undefined;
+
+    // Soften hard error language while preserving rate-limit wait clarity
+    if (response.status === 429) {
+      rawMessage = retryAfterSeconds
+        ? `Too many attempts. Please wait ${retryAfterSeconds} seconds before trying again.`
+        : 'The clinic system is currently busy. Please pause a moment before retrying.';
+    } else if (rawMessage.toLowerCase().includes('too many requests') || rawMessage.includes('429')) {
       rawMessage = 'The clinic system is currently busy. Please pause a moment before retrying.';
     } else if (rawMessage.toLowerCase().includes('access denied') || rawMessage.toLowerCase().includes('authorization')) {
       rawMessage = 'Notice: Active authorization is required to perform actions for this patient.';
@@ -481,7 +585,7 @@ export async function apiFetch<T>(
       rawMessage = 'You do not have permission to access this clinical record.';
     }
 
-    throw new ApiError(response.status, rawMessage, errorData);
+    throw new ApiError(response.status, rawMessage, errorData, { retryAfterSeconds, requestId });
   }
 
   if (options.responseType === 'blob') {
@@ -781,42 +885,97 @@ export async function updateEncounterBillingStatus(
 // CGM & WEARABLES CLIENT APIS
 // ==========================================
 
-export async function getCgmAnalytics(patientId: string, days: number = 14, isPregnant: boolean = false): Promise<any> {
-  return apiFetch(`/cgm/analytics/${patientId}?days=${days}&isPregnant=${isPregnant}`);
+function buildCgmEndpoint(
+  path: string,
+  patientId?: string,
+  params?: Record<string, string | number | undefined>,
+): { endpoint: string; headers?: Record<string, string> } {
+  const qs = new URLSearchParams();
+  const normalizedPatientId = patientId?.trim();
+  if (normalizedPatientId) {
+    qs.set('patientId', normalizedPatientId);
+  }
+  if (params) {
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined && value !== '') {
+        qs.set(key, String(value));
+      }
+    }
+  }
+  const query = qs.toString();
+  return {
+    endpoint: query ? `${path}?${query}` : path,
+    headers: normalizedPatientId ? { 'X-Target-Patient-Id': normalizedPatientId } : undefined,
+  };
 }
 
-export async function getCgmDevices(patientId: string): Promise<{ success: boolean; devices: any[] }> {
-  return apiFetch(`/cgm/devices/${patientId}`);
+export async function getCgmDevices(patientId?: string): Promise<CgmDevicesResponse> {
+  const { endpoint, headers } = buildCgmEndpoint('/cgm/devices', patientId);
+  return apiFetch<CgmDevicesResponse>(endpoint, headers ? { headers } : {});
 }
 
-export async function disconnectCgmDevice(deviceId: string): Promise<any> {
-  return apiFetch(`/cgm/devices/${deviceId}/disconnect`, {
+export async function getCgmMetrics(
+  patientId?: string,
+  options: { timeframe?: CgmTimeframe; targetType?: CgmTargetRangeType } = {},
+): Promise<CgmMetricsResponse> {
+  const { endpoint, headers } = buildCgmEndpoint('/cgm/metrics', patientId, {
+    timeframe: options.timeframe || '14d',
+    targetType: options.targetType,
+  });
+  return apiFetch<CgmMetricsResponse>(endpoint, headers ? { headers } : {});
+}
+
+export async function getCgmReadings(
+  patientId?: string,
+  options: { timeframe?: CgmTimeframe; startDate?: string; endDate?: string } = {},
+): Promise<CgmReadingsResponse> {
+  const { endpoint, headers } = buildCgmEndpoint('/cgm/readings', patientId, {
+    timeframe: options.timeframe || '14d',
+    startDate: options.startDate,
+    endDate: options.endDate,
+  });
+  return apiFetch<CgmReadingsResponse>(endpoint, headers ? { headers } : {});
+}
+
+export async function getCgmFhirObservations(patientId?: string, limit?: number): Promise<any> {
+  const { endpoint, headers } = buildCgmEndpoint('/cgm/fhir/observations', patientId, {
+    limit,
+  });
+  return apiFetch(endpoint, headers ? { headers } : {});
+}
+
+export async function disconnectCgmDevice(deviceId: string): Promise<CgmDeviceMutationResponse> {
+  return apiFetch<CgmDeviceMutationResponse>(`/cgm/devices/${encodeURIComponent(deviceId)}/disconnect`, {
     method: 'POST',
   });
 }
 
-export async function connectCgmDevice(payload: {
-  patientId: string;
-  provider: string;
-  deviceModel?: string;
-  serialNumber?: string;
-  dataSharingConsent: boolean;
-}): Promise<any> {
-  return apiFetch('/cgm/devices/connect', {
+export async function connectCgmDevice(payload: ConnectCgmDevicePayload): Promise<CgmDeviceMutationResponse> {
+  const { patientId, ...body } = payload;
+  const { endpoint, headers } = buildCgmEndpoint('/cgm/devices/connect', patientId);
+  return apiFetch<CgmDeviceMutationResponse>(endpoint, {
     method: 'POST',
-    body: JSON.stringify(payload),
+    ...(headers ? { headers } : {}),
+    body: JSON.stringify(body),
   });
 }
 
-export async function uploadCgmCsv(patientId: string, csvContent: string, providerName?: string): Promise<any> {
-  return apiFetch('/cgm/readings/upload-csv', {
+export async function uploadCgmCsv(
+  patientId: string,
+  csvContent: string,
+  options?: string | { deviceConnectionId?: string },
+): Promise<CgmUploadCsvResponse> {
+  const deviceConnectionId =
+    typeof options === 'object' && options !== null ? options.deviceConnectionId : undefined;
+  const { endpoint, headers } = buildCgmEndpoint('/cgm/upload-csv', patientId);
+  return apiFetch<CgmUploadCsvResponse>(endpoint, {
     method: 'POST',
-    body: JSON.stringify({ patientId, csvContent, providerName }),
+    ...(headers ? { headers } : {}),
+    body: JSON.stringify({
+      csvContent,
+      ...(deviceConnectionId ? { deviceConnectionId } : {}),
+    }),
   });
-}
-
-export async function getCgmAgpReport(patientId: string, days: number = 14): Promise<any> {
-  return apiFetch(`/cgm/agp-report/${patientId}?days=${days}`);
 }
 
 // ==========================================

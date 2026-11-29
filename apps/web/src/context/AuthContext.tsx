@@ -25,6 +25,7 @@ interface AuthContextType {
   token: string | null;
   loading: boolean;
   authenticating: boolean;
+  slowAuthWait: boolean;
   accessDenied: boolean;
   sessionNotice: string | null;
   clearSessionNotice: () => void;
@@ -58,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [authenticating, setAuthenticating] = useState(false);
+  const [slowAuthWait, setSlowAuthWait] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const clearSessionNotice = useCallback(() => setSessionNotice(null), []);
@@ -103,16 +105,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setLoading(true);
     try {
-      const response = await apiFetch<MeResponse>('/auth/me');
-      if (response.user?.isClinician !== true) {
+      const verified = await apiFetch<MeResponse>('/auth/me');
+      if (verified.user?.isClinician !== true) {
         await rejectNonDoctor();
         return;
       }
 
       setActiveTargetPatientId(null);
       setToken(getStoredToken());
-      setUser(response.user);
-      setProfile(response.profile ?? null);
+      setUser(verified.user);
+      setProfile(verified.profile ?? null);
       setAccessDenied(false);
     } catch (error) {
       console.error('Unable to verify doctor session:', error);
@@ -172,40 +174,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setActiveTargetPatientId(null);
     clearApiCache();
     setAuthSession(response.token, response.refreshToken, (response as any).csrfToken);
-
-    try {
-      const verified = await apiFetch<MeResponse>('/auth/me');
-      if (verified.user?.isClinician !== true) {
-        await rejectNonDoctor();
-        throw new Error('Doctor accounts only. This account is not authorized for the Doctor Workstation.');
-      }
-      setToken(response.token);
-      setUser(verified.user);
-      setProfile(verified.profile ?? null);
-      setAccessDenied(false);
-    } catch (error) {
-      clearSessionData();
-      setToken(null);
-      setUser(null);
-      setProfile(null);
-      throw error;
-    }
+    setToken(response.token);
+    setUser(response.user);
+    setProfile(response.profile ?? null);
+    setAccessDenied(false);
   }, [rejectNonDoctor]);
 
   const login = useCallback(async (email: string, password: string) => {
     setAuthenticating(true);
+    setSlowAuthWait(false);
     setAccessDenied(false);
     setSessionNotice(null);
     try {
       const response = await apiFetch<AuthResponse>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
+        onSlowRequest: () => setSlowAuthWait(true),
       });
       await acceptDoctorSession(response);
     } catch (error) {
       setSessionNotice(null);
       throw error;
     } finally {
+      setSlowAuthWait(false);
       setAuthenticating(false);
     }
   }, [acceptDoctorSession]);
@@ -241,12 +232,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     token,
     loading,
     authenticating,
+    slowAuthWait,
     accessDenied,
     sessionNotice,
     clearSessionNotice,
     login,
     logout,
-  }), [user, profile, token, loading, authenticating, accessDenied, sessionNotice, clearSessionNotice, login, logout]);
+  }), [user, profile, token, loading, authenticating, slowAuthWait, accessDenied, sessionNotice, clearSessionNotice, login, logout]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

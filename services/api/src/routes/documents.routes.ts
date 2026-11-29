@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import { z } from 'zod';
-import { requireAuth } from '../middleware/auth';
+import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
 import { resolvePatientContext } from '../permissions/evaluator';
 import { preserveTenantContext } from '../db/tenantContext';
 import {
@@ -234,6 +234,16 @@ router.get('/:id/download', requireAuth, async (req: Request, res: Response): Pr
 router.delete('/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { effectivePatientId } = await resolvePatientContext(req, 'MANAGE_DOCUMENTS');
+    const actor = (req as AuthenticatedRequest).user!;
+    if (actor.id !== effectivePatientId) {
+      const assignment = actor.isClinician && await prisma.doctorPatientAssignment.findFirst({
+        where: { doctorId: actor.id, patientId: effectivePatientId, status: 'ACTIVE' },
+      });
+      if (!assignment) {
+        res.status(403).json({ error: 'Forbidden: document deletion requires patient ownership or an active doctor assignment' });
+        return;
+      }
+    }
     const { id } = req.params;
 
     const doc = await prisma.healthDocument.findFirst({
@@ -245,11 +255,12 @@ router.delete('/:id', requireAuth, async (req: Request, res: Response): Promise<
       return;
     }
 
-    if (doc.storagePath) {
-      await deletePrivateFile(doc.storagePath);
+    const deleted = await prisma.healthDocument.deleteMany({ where: { id, userId: effectivePatientId } });
+    if (deleted.count !== 1) {
+      res.status(403).json({ error: 'Forbidden: document deletion was denied' });
+      return;
     }
-
-    await prisma.healthDocument.delete({ where: { id } });
+    if (doc.storagePath) await deletePrivateFile(doc.storagePath);
     res.json({ success: true });
   } catch (err: any) {
     res.status(err.message.includes('Forbidden') ? 403 : 500).json({ error: err.message });
