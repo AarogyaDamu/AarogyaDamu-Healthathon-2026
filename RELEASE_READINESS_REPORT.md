@@ -73,6 +73,16 @@ For the identity-update pass, the local pilot seed now maps the existing synthet
 - The unchanged PDF's expected Doctor and Patient QR destinations remain the existing Render URLs. A compatible decoder was unavailable in the active Python runtimes, so a direct QR payload decode is not claimed; the PDF was not edited.
 - Manual Render deployment was intentionally not triggered: the local API production build still fails at Prisma engine rename `EPERM`, the hosted startup command runs migrations, hosted database backup/schema compatibility were not verified, and production private storage remains unverified.
 
+## Android EAS queue audit
+
+- EAS account/project verification passed for `panumirge9` / `@panumirge9/aarogyadamu`.
+- Existing build `10f664f7-cd7c-4f92-a3b0-90510236f4c3` remains `IN_QUEUE`, with no worker assignment, logs, or artifact URL. It targets commit `12f101bc8848863fe1cb2588a2b5faf717abc640`.
+- The current `origin/main` mobile tree is unchanged relative to that build commit; newer commits are documentation-only. The queued build is therefore valid and was not cancelled or duplicated.
+- Expo’s official EAS status page reported all systems operational; no service incident was identified. The evidence supports ordinary free-tier queue capacity waiting, not a source-code build failure.
+- Android configuration is correct for an internal APK: package `in.panumirge.aarogyadamu`, version `1.0.6`, versionCode `7`, profile `preview`, `buildType=apk`, and staging HTTPS API URL.
+- Windows has Java 21 and Android SDK files, but no verified release/upload keystore is present; only `debug.keystore` was found. `adb`, `sdkmanager`, and `avdmanager` are not on PATH. A local debug-signed APK would not be distributed or represented as a valid release fallback.
+- Current Android verdict: **QUEUED — WAITING FOR EAS CAPACITY**. No APK artifact URL exists yet, and no installation or physical-device QA is claimed.
+
 ## Final status
 
 **Doctor Web and Patient Web deployed; API and hosted identity verification remain blocked.** Code is pushed and both existing portal URLs serve the deployed commit, but the exact hosted accounts were not updated or re-verified because hosted database backup/access safeguards are unavailable. API deployment, hosted login, clinical workflows, private production storage, and controlled clinical pilot readiness are not established.
