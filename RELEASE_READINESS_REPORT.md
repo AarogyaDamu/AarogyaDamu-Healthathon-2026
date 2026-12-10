@@ -2,12 +2,12 @@
 
 **Assessment date:** 2026-12-10
 **Branch:** `main`
-**HEAD:** `9e515da0a9f5a6a1490f003bd3d33e79baba6b1e`
+**HEAD:** `12f101bc8848863fe1cb2588a2b5faf717abc640`
 **Remote:** `origin` → `https://github.com/AarogyaDamu/AarogyaDamu-Healthathon-2026.git`
 
 ## Outcome
 
-The local web/mobile release gates that do not require PostgreSQL passed. API TypeScript compilation passed independently, but the full API build is currently blocked by a Windows Prisma engine rename error. API/RLS integration tests, backup/restore, hosted authentication, and Render deployment remain unverified because database setup and external Git/Render network access were unavailable. The pending migration was applied only while resetting the disposable test database; it was not applied to the development or hosted database.
+The Doctor Web and Patient Web services were deployed successfully to their existing Render URLs from commit `12f101bc8848863fe1cb2588a2b5faf717abc640`. API TypeScript compilation passed independently, but the full API build is currently blocked by a Windows Prisma engine rename error; the API was not deployed because its startup performs hosted migrations and database safety gates remain unverified. API/RLS integration tests, backup/restore, hosted authentication, hosted identity update, and clinical workflows remain unverified. The pending migration was applied only while resetting the disposable test database; it was not applied to the development or hosted database.
 
 For the identity-update pass, the local pilot seed now maps the existing synthetic accounts `doctor.pilot@aarogyadamu.test` and `patient.pilot@aarogyadamu.test` to `Dr. Rupam Choudhary` and `Panu Mirge`. The exact-email update script is idempotent and refuses to run unless exactly one synthetic doctor and one synthetic patient account are found. It was not executed because the local development database currently fails Prisma TLS setup (`P1011`); no hosted database was touched.
 
@@ -32,11 +32,11 @@ For the identity-update pass, the local pilot seed now maps the existing synthet
 | RLS/security | NOT VERIFIED | Database-backed suites could not start without PostgreSQL. |
 | Database backup/restore | BLOCKED | No local `pg_dump`, `pg_restore`, `createdb`, `initdb`, or PostgreSQL service was discoverable. |
 | Local migration | NOT APPLIED TO DEV/HOSTED | `20261210120000_remove_unverified_diagnosis_year_default` was applied only by the disposable integration-test reset; development DB TLS setup failed and hosted access was not attempted. |
-| Git commit | NOT DONE | Existing worktree contains extensive user-owned changes; only a scoped release commit is safe. |
-| Git push | NOT DONE | `git ls-remote` could not connect to GitHub (port 443). |
+| Git commit | PASS | Scoped commits `628b6ef` and `12f101b` contain only reviewed release identity/report files. |
+| Git push | PASS | `origin/main` verified at `12f101bc8848863fe1cb2588a2b5faf717abc640`. |
 | Render API | NOT VERIFIED | Historical URL checks failed at network connection; no deployment ID available. |
-| Doctor Web | NOT VERIFIED | No hosted route verification or deployment ID available. |
-| Patient Web | NOT VERIFIED | No hosted route verification or deployment ID available. |
+| Doctor Web | DEPLOYED | Render deployment `dep-dcddcvjm8hqs73a3k7v0`, commit `12f101b`; existing URL returned HTTP 200 and application shell. |
+| Patient Web | DEPLOYED | Render deployment `dep-dcddcvi9lscs73e79ri0`, commit `12f101b`; existing URL returned HTTP 200 and application shell. |
 | Hosted login | NOT VERIFIED | No hosted API or authorized synthetic hosted credentials available. |
 | Hosted workflows | NOT VERIFIED | No hosted API/database access. |
 | Android EAS build | NOT VERIFIED | Expo project ID is configured, but no bounded EAS build was confirmed and no artifact URL/build ID was obtained. |
@@ -57,21 +57,22 @@ For the identity-update pass, the local pilot seed now maps the existing synthet
 ## Configuration evidence
 
 - Render services in `render.yaml`: `aarogyadamu-api`, `aarogyadamu-doctor-web`, `aarogyadamu-patient-web`.
-- All three services currently declare `autoDeploy: false`.
+- Local `render.yaml` declares `autoDeploy: false`, but live Render configuration is API `autoDeploy=no`; Doctor Web and Patient Web are `autoDeploy=yes`.
 - Render API start command runs `db:deploy:hosted` before starting the API; this is incompatible with the unverified backup/restore and pending-migration gate, so deployment was not triggered.
 - Expo project ID is present in `apps/mobile/app.json`; package is `in.panumirge.aarogyadamu`, version `1.0.6`, Android `versionCode` `7`.
 - A pre-existing local release APK exists at `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`; this is not evidence of an EAS cloud build or physical-device QA.
 
 ## Follow-up deployment audit
 
-- Scoped release commit created: `628b6ef` (`chore(release): update synthetic pilot identities`).
-- Push confirmed: `origin/main` = `628b6ef8a99d7a21cf79b49af0f6368c99a9d62a`.
+- Scoped release commit created: `628b6ef` (`chore(release): update synthetic pilot identities`); deployment audit commit: `12f101b` (`docs(release): record deployment audit`).
+- Push confirmed: `origin/main` = `12f101bc8848863fe1cb2588a2b5faf717abc640`.
 - Render CLI authentication succeeded for the configured account. Existing service IDs are API `srv-dbnfofu7bikc73cef74g`, Doctor Web `srv-dbnhpf3m8hqs73c8l2eg`, and Patient Web `srv-dbnkpl15efls73bkdoog`.
-- No Render deployment record exists for commit `628b6ef`; the API remains `autoDeploy=no`. The static services are configured `autoDeploy=yes`, but no new deployment was observed during this bounded check.
-- Render health checks for `/health/ready` and both hosted web URLs could not connect from this session. No deployment IDs, hosted login result, or hosted workflow result can therefore be claimed.
-- EAS authentication and project linkage were verified (`@panumirge9/aarogyadamu`, project `1d1256b8-eb40-475e-9937-3c2357755396`), but no cloud build was started and no artifact URL/build ID exists.
+- Doctor Web deployment `dep-dcddcvjm8hqs73a3k7v0` and Patient Web deployment `dep-dcddcvi9lscs73e79ri0` are `live` on commit `12f101b`; both existing URLs returned HTTP 200 with application shells.
+- API health check at `/health/ready` timed out; no API deployment was triggered, and no hosted login or workflow result can be claimed.
+- EAS authentication and project linkage were verified (`@panumirge9/aarogyadamu`, project `1d1256b8-eb40-475e-9937-3c2357755396`). Internal Android build `10f664f7-cd7c-4f92-a3b0-90510236f4c3` is `IN_QUEUE`; no artifact URL exists yet.
+- The unchanged PDF's expected Doctor and Patient QR destinations remain the existing Render URLs. A compatible decoder was unavailable in the active Python runtimes, so a direct QR payload decode is not claimed; the PDF was not edited.
 - Manual Render deployment was intentionally not triggered: the local API production build still fails at Prisma engine rename `EPERM`, the hosted startup command runs migrations, hosted database backup/schema compatibility were not verified, and production private storage remains unverified.
 
 ## Final status
 
-**Identity update prepared locally; database-backed demo verification is blocked.** Source/seed changes and non-database gates were verified, but the exact existing accounts were not updated or re-verified because the development database rejected Prisma TLS setup. Code was not pushed and hosted deployment/clinical pilot readiness is not established.
+**Doctor Web and Patient Web deployed; API and hosted identity verification remain blocked.** Code is pushed and both existing portal URLs serve the deployed commit, but the exact hosted accounts were not updated or re-verified because hosted database backup/access safeguards are unavailable. API deployment, hosted login, clinical workflows, private production storage, and controlled clinical pilot readiness are not established.
