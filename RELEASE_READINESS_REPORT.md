@@ -62,6 +62,16 @@ For the identity-update pass, the local pilot seed now maps the existing synthet
 - Expo project ID is present in `apps/mobile/app.json`; package is `in.panumirge.aarogyadamu`, version `1.0.6`, Android `versionCode` `7`.
 - A pre-existing local release APK exists at `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`; this is not evidence of an EAS cloud build or physical-device QA.
 
+## Follow-up deployment audit
+
+- Scoped release commit created: `628b6ef` (`chore(release): update synthetic pilot identities`).
+- Push confirmed: `origin/main` = `628b6ef8a99d7a21cf79b49af0f6368c99a9d62a`.
+- Render CLI authentication succeeded for the configured account. Existing service IDs are API `srv-dbnfofu7bikc73cef74g`, Doctor Web `srv-dbnhpf3m8hqs73c8l2eg`, and Patient Web `srv-dbnkpl15efls73bkdoog`.
+- No Render deployment record exists for commit `628b6ef`; the API remains `autoDeploy=no`. The static services are configured `autoDeploy=yes`, but no new deployment was observed during this bounded check.
+- Render health checks for `/health/ready` and both hosted web URLs could not connect from this session. No deployment IDs, hosted login result, or hosted workflow result can therefore be claimed.
+- EAS authentication and project linkage were verified (`@panumirge9/aarogyadamu`, project `1d1256b8-eb40-475e-9937-3c2357755396`), but no cloud build was started and no artifact URL/build ID exists.
+- Manual Render deployment was intentionally not triggered: the local API production build still fails at Prisma engine rename `EPERM`, the hosted startup command runs migrations, hosted database backup/schema compatibility were not verified, and production private storage remains unverified.
+
 ## Final status
 
 **Identity update prepared locally; database-backed demo verification is blocked.** Source/seed changes and non-database gates were verified, but the exact existing accounts were not updated or re-verified because the development database rejected Prisma TLS setup. Code was not pushed and hosted deployment/clinical pilot readiness is not established.
