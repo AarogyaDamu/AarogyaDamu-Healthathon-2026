@@ -2,7 +2,7 @@ import { assessIntakeCompletion, CLINIC_TIME_ZONE, clinicLocalDateAndTime, clini
 import type { Prisma } from '@prisma/client';
 import { Request, Response, Router } from 'express';
 import { z } from 'zod';
-import { runWithTenantContext, updateTenantContext } from '../db/tenantContext';
+import { runWithTenantContext, updateTenantContext, withTenantTransaction } from '../db/tenantContext';
 
 import {
     AuthenticatedRequest,
@@ -110,13 +110,14 @@ async function findClinicianSummary(
   doctorId: string,
   actorCtx: { userId?: string; patientId?: string },
 ): Promise<ClinicianSummary | null> {
-  return runWithTenantContext(
+  return withTenantTransaction(
+    prisma,
     { ...actorCtx, isSystemWorker: true, workerScope: 'INVITATION_WORKER' },
-    () =>
-      prisma.user.findFirst({
+    (tx) =>
+      tx.user.findFirst({
         where: { id: doctorId, isClinician: true },
         select: { id: true, email: true, profile: { select: { fullName: true } } },
-      }) as Promise<ClinicianSummary | null>,
+      }),
   );
 }
 
@@ -1124,6 +1125,14 @@ router.post('/appointments', async (req: Request, res: Response) => {
     const doctor = await findClinicianSummary(doctorId, { userId: actor.id, patientId });
 
     if (!patient || !doctor) {
+      if (process.env.NODE_ENV === 'test') {
+        console.warn('[coordination.post.appointments 404]', {
+          hasPatient: Boolean(patient),
+          hasDoctor: Boolean(doctor),
+          isClinician: actor.isClinician,
+          sameActorPatient: patientId === actor.id,
+        });
+      }
       res.status(404).json({
         error: 'The selected patient or approved doctor could not be found.',
       });
