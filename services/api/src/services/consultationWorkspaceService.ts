@@ -223,17 +223,8 @@ export class ConsultationWorkspaceService {
       throw new Error('Unauthorized: Only licensed physicians can finalize clinical consultations');
     }
 
-    // 2. Verify patient exists
-    const patient = await prisma.user.findUnique({
-      where: { id: input.patientId },
-      include: { profile: true },
-    });
-
-    if (!patient) {
-      throw new Error('Patient not found');
-    }
-
-    // 3. Verify clinician-patient authorization (IDOR / BOLA guard)
+    // 2. Verify clinician-patient authorization (IDOR / BOLA guard) before
+    // querying User rows guarded by assignment-scoped RLS.
     const assignment = await prisma.doctorPatientAssignment.findFirst({
       where: {
         doctorId: doctorUserId,
@@ -244,6 +235,16 @@ export class ConsultationWorkspaceService {
 
     if (!assignment) {
       throw new Error('Unauthorized: Clinician is not actively assigned to this patient');
+    }
+
+    // 3. Verify patient exists
+    const patient = await prisma.user.findUnique({
+      where: { id: input.patientId },
+      include: { profile: true },
+    });
+
+    if (!patient) {
+      throw new Error('Patient not found');
     }
 
     // Build structured SOAP clinical note text

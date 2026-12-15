@@ -1125,14 +1125,6 @@ router.post('/appointments', async (req: Request, res: Response) => {
     const doctor = await findClinicianSummary(doctorId, { userId: actor.id, patientId });
 
     if (!patient || !doctor) {
-      if (process.env.NODE_ENV === 'test') {
-        console.warn('[coordination.post.appointments 404]', {
-          hasPatient: Boolean(patient),
-          hasDoctor: Boolean(doctor),
-          isClinician: actor.isClinician,
-          sameActorPatient: patientId === actor.id,
-        });
-      }
       res.status(404).json({
         error: 'The selected patient or approved doctor could not be found.',
       });
