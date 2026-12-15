@@ -68,6 +68,8 @@ jobs:
 
       - name: Validate Prisma schema
         run: npm run db:validate
+        env:
+          DATABASE_URL: postgresql://aarogyadamu:ci-postgres-password@localhost:5432/aarogyadamu_test?schema=public
 
       - name: Validate and apply database migrations on disposable PostgreSQL
         run: npm --workspace=services/api run prisma:deploy
