@@ -21,7 +21,8 @@
 | Clinical Observation | LOINC Code | Official LOINC Long Display | Specimen | Method / Context | UCUM Unit | Clinical Target Range | Mapping Authority |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Fasting Blood Glucose (Lab)** | `1558-6` | Fasting glucose [Mass/volume] in Serum or Plasma | Serum/Plasma | Venous blood draw after 8-12 hr fast | `mg/dL` | 80–130 mg/dL (ADA 2026 Target) | Regenstrief / LOINC |
-| **Point-of-Care Blood Glucose** | `14771-0` | Glucose [Mass/volume] in Blood by Glucometer | Capillary blood | Handheld glucometer strip | `mg/dL` | 80–130 mg/dL (Fasting) | Regenstrief / LOINC |
+| **Fasting Blood Glucose (Lab, Molar)** | `14771-0` | Fasting glucose [Moles/volume] in Serum or Plasma | Serum/Plasma | Venous blood draw after 8-12 hr fast | `mmol/L` | 4.4–7.2 mmol/L | Regenstrief / LOINC |
+| **Point-of-Care Blood Glucose** | `41653-7` | Glucose [Mass/volume] in Capillary blood by Glucometer | Capillary blood | Handheld glucometer strip | `mg/dL` | 80–130 mg/dL (Fasting) | Regenstrief / LOINC |
 | **Postprandial Glucose (2h)** | `88365-2` | Glucose [Mass/volume] in Blood at 2 hours post-meal | Whole blood / Capillary | Exactly 2 hours after meal start | `mg/dL` | < 180 mg/dL (ADA 2026 Target) | Regenstrief / LOINC |
 | **Pre-Meal Glucose** | `72171-2` | Glucose [Mass/volume] in Blood pre-meal | Whole blood / Capillary | Immediately prior to meal | `mg/dL` | 80–130 mg/dL | Regenstrief / LOINC |
 | **Bedtime Glucose** | `74774-1` | Glucose [Mass/volume] in Blood at bedtime | Whole blood / Capillary | Pre-sleep safety check | `mg/dL` | 100–140 mg/dL | Regenstrief / LOINC |

@@ -87,7 +87,8 @@ jobs:
         run: npm run test:api
         env:
           NODE_ENV: test
-          AAROGYADAMU_TEST_DATABASE_URL: postgresql://aarogyadamu:ci-postgres-password@localhost:5432/aarogyadamu_test?schema=public
+          AAROGYADAMU_TEST_DATABASE_URL: postgresql://aarogyadamu_app:ci-runtime-test-pass@localhost:5432/aarogyadamu_test?schema=public
+          AAROGYADAMU_TEST_MIGRATION_DATABASE_URL: postgresql://aarogyadamu:ci-postgres-password@localhost:5432/aarogyadamu_test?schema=public
 
       - name: Run web frontend test suite
         run: npm run test:web

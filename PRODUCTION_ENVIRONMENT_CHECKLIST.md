@@ -2,6 +2,14 @@
 
 ## Verification update — 2026-12-15
 
+### Security-vault blocker update
+
+The repeated Render `42501 permission denied for schema _security_vault` event is an expected denial caused by the old live readiness implementation querying the isolated vault on every health probe. The local repair stops the application from issuing that unauthorized query and keeps the runtime role unprivileged; it is not live until the database and coordinated deployment gates pass.
+
+The six authorized migrations and three later migration files were reviewed only. No primary or disposable Neon migration was run. Backup/restore, row-count and Appointment-lock evidence, restricted-role RLS integration, hosted identity, and post-deploy smoke remain **unverified**.
+
+Local verification continuation: Chrome rendered the Doctor Web login and synthetic-only banner at `http://127.0.0.1:5173/`; the page could not verify its API session. Web 69/69, mobile 86/86, registration mocks 4/4, and vault regression 1/1 passed. Disposable PostgreSQL remained unavailable (Docker host ports 55432/55433 refused by Windows; WSL access denied). No browser login or database-backed workflow passed.
+
 The existing Render service configuration was read through the authenticated Render CLI. API auto-deploy is `no`; Doctor Web and Patient Web auto-deploy are `yes`. The two static portal URLs returned HTTP 200. The API endpoint timed out from the external request path, while Render logs showed HTTP 200 health probes plus repeated restricted-role `_security_vault` permission errors. No secret values were read or recorded.
 
 Neon backup/restore, database-version verification, restricted-role RLS integration, private storage, hosted email, and hosted identity checks remain unverified. The hosted migration gate is closed because three migration directories later than the six authorized directories are present in the repository and no disposable-branch evidence is available.

@@ -137,7 +137,7 @@ export default function Profile() {
         <div className="grid sm:grid-cols-2 gap-4 text-xs">
           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
             <span className="text-[10px] font-bold text-slate-400 uppercase">Diabetes Diagnosis</span>
-            <p className="font-bold text-slate-900 mt-0.5">{profile.diabetesType.replace(/_/g, ' ')}</p>
+            <p className="font-bold text-slate-900 mt-0.5">{profile.diabetesType && profile.diabetesType !== 'UNKNOWN' ? profile.diabetesType.replace(/_/g, ' ') : 'Not recorded'}</p>
           </div>
 
           <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">

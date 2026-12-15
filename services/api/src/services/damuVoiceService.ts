@@ -740,7 +740,7 @@ export class GroqDamuProvider implements DamuVoiceProvider {
     }
 
     // 3. Groq Llama 3.3 / GPT-OSS Chat Completion
-    const systemPrompt = `You are Damu, a warm, culturally respectful, multilingual AI diabetes companion for AarogyaDamu.
+    const systemPrompt = `You are Damu, a warm, culturally respectful, multilingual AI diabetes companion for Diabetes Care.
 Your goal is to support patients with diabetes education, lifestyle awareness (diet, physical activity, sleep), and care plan comprehension.
 CRITICAL CLINICAL BOUNDARIES & TARGET GUIDELINES:
 - You are NOT a doctor and cannot diagnose, prescribe, adjust insulin dosages, or alter prescriptions. Never present general AI responses as personalized prescriptions.
@@ -952,7 +952,7 @@ export class SarvamDamuProvider implements DamuVoiceProvider {
       };
     }
 
-    const systemPrompt = `You are Damu, a warm, culturally respectful, multilingual AI diabetes companion for AarogyaDamu.
+    const systemPrompt = `You are Damu, a warm, culturally respectful, multilingual AI diabetes companion for Diabetes Care.
 Your goal is to support patients with diabetes education, lifestyle awareness (diet, physical activity, sleep), and care plan comprehension.
 CRITICAL CLINICAL BOUNDARIES & TARGET GUIDELINES:
 - You are NOT a doctor and cannot diagnose, prescribe, adjust insulin dosages, or alter prescriptions. Never present general AI responses as personalized prescriptions.

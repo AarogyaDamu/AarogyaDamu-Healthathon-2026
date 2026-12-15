@@ -1,0 +1,111 @@
+# Dependencies
+node_modules/
+**/node_modules/
+/.pnp
+.pnp.js
+
+# Build Outputs & Bundles
+dist/
+**/dist/
+build/
+**/build/
+
+# Environment Variables & Secrets
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Local SQLite Databases, Journals & Backups
+*.db
+*.db-*
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.db.backup*
+dev.db*
+services/api/prisma/*.db
+services/api/prisma/*.db-*
+services/api/prisma/*.db.backup*
+services/api/prisma/backups/
+**/backups/
+
+# File Uploads Storage
+services/api/uploads/*
+!services/api/uploads/.gitkeep
+services/api/uploads/private/*
+!services/api/uploads/private/.gitkeep
+
+# Mobile & Expo Artifacts
+.expo/
+**/.expo/
+web-build/
+.metro-health-check*
+
+# OS & Shell Caches / Artifacts
+.DS_Store
+Thumbs.db
+Microsoft/
+**/Microsoft/
+
+# IDE & Editor Configs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Testing & Coverage
+coverage/
+.nyc_output/
+.vitest/
+
+# TypeScript Cache
+*.tsbuildinfo
+
+# Archives
+*.zip
+
+git-diff-summary.txt
+testsprite_tests/
+.testsprite_runtime/
+.tools/
+scratch/
+artifacts/
+apps/web/tests/evidence/
+/uploads/
+/ten*
+
+# Credentials & Service Account Key Files
+*.pem
+*.key
+*service-account*.json
+google-credentials*.json
+*firebase-adminsdk*.json
+
+# EAS build archive exclusions
+/.git
+/release-artifacts/
+/*.md
+/docs/
+/brand_identity_package/
+/stitch_aarogyadamu_doctor_workstation_ux/
+/stitch_aarogyadamu_patient_companion_app/
+/uploads/
+/apps/mobile/android/app/debug.keystore
+/apps/mobile/android/.kotlin/
+**/.gradle/
+**/.cxx/
+**/.kotlin/
+**/debug.keystore

@@ -1,4 +1,3 @@
-import { safeClinicalLog } from '../audit/clinicalAuditLogger';
 import { prisma } from '../db/prisma';
 
 export interface PatientHealthContextData {
@@ -119,7 +118,7 @@ export async function getAggregatedPatientHealthContext(
   });
 
   const fullName = profile?.fullName || 'Patient';
-  const diabetesType = profile?.diabetesType || 'Type 2 Diabetes Mellitus';
+  const diabetesType = profile?.diabetesType && profile.diabetesType !== 'UNKNOWN' ? profile.diabetesType : 'Not recorded';
   const targetFastingMin = profile?.targetFastingMin ?? 80;
   const targetFastingMax = profile?.targetFastingMax ?? 130;
   const targetPostMealMax = profile?.targetPostMealMax ?? 180;

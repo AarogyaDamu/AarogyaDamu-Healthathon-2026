@@ -14,6 +14,7 @@ import {
 
 import { theme } from '../../src/theme';
 import WorkspaceGuard from '../../src/features/coordination/WorkspaceGuard';
+import RealtimeNotificationOverlay from '../../src/components/RealtimeNotificationOverlay';
 
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
@@ -29,6 +30,7 @@ export default function TabLayout() {
 
   return (
     <WorkspaceGuard role="PATIENT">
+      <RealtimeNotificationOverlay />
       <Tabs
         screenOptions={{
           headerShown: false,

@@ -70,7 +70,8 @@ export async function authorizeAgentAction(
     });
   }
 
-  // 3. Clinician & Doctor Access: verify active DoctorPatientAssignment or CareTeam
+  // 3. Agent tools require an active doctor assignment. Care-team membership
+  // grants document viewing elsewhere, never write-capable agent authority.
   if (actorRole === 'CLINICIAN' || (actorRole as string) === 'DOCTOR') {
     const assignment = await prisma.doctorPatientAssignment.findFirst({
       where: {
@@ -79,44 +80,24 @@ export async function authorizeAgentAction(
         status: 'ACTIVE',
       },
     });
-    const careTeamDoc = await prisma.patientCareTeamMember.findFirst({
-      where: {
-        userId: actorId,
-        patientId: targetPatientId,
-        role: 'DOCTOR',
-        status: 'ACTIVE',
-      },
-    });
-
     return evaluateAgentOwnershipAndPermission({
       actorId,
       targetPatientId,
       actorRole: 'CLINICIAN',
       toolName,
-      hasActiveDoctorAssignment: Boolean(assignment || careTeamDoc),
+      hasActiveDoctorAssignment: Boolean(assignment),
       referenceTime,
     });
   }
 
-  // 3.1 Nurse Access: verify active PatientCareTeamMember
+  // 3.1 Nurse care-team membership is document-read scope only. No agent tool
+  // has an explicit nurse grant, so this boundary fails closed.
   if ((actorRole as string) === 'NURSE') {
-    const careTeamNurse = await prisma.patientCareTeamMember.findFirst({
-      where: {
-        userId: actorId,
-        patientId: targetPatientId,
-        role: 'NURSE',
-        status: 'ACTIVE',
-      },
-    });
-
-    return evaluateAgentOwnershipAndPermission({
-      actorId,
-      targetPatientId,
-      actorRole: 'NURSE' as any,
-      toolName,
-      hasActiveDoctorAssignment: Boolean(careTeamNurse),
-      referenceTime,
-    });
+    return {
+      authorized: false,
+      errorCode: 'UNASSIGNED_CARE_TEAM',
+      reason: 'Care-team document access does not authorize agent actions.',
+    };
   }
 
   // 4. Caregiver Access: verify active consent and specific permissions

@@ -11,7 +11,12 @@ import {
   onboardPractice,
   updatePracticeProfile,
   getPracticeStaff,
-  addPracticeStaff,
+  invitePracticeStaffMember,
+  removePracticeStaff,
+  updatePracticeFacilities,
+  getClinicPatients,
+  provisionClinicPatient,
+  assignClinicPatient,
 } from '../api/client';
 
 interface Props {
@@ -20,31 +25,52 @@ interface Props {
 }
 
 export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated }) => {
-  const [activeTab, setActiveTab] = useState<'PROFILE' | 'STAFF'>('PROFILE');
+  const [activeTab, setActiveTab] = useState<'PROFILE' | 'FACILITIES' | 'STAFF' | 'PATIENTS'>('PROFILE');
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Practice state
   const [hasPractice, setHasPractice] = useState(false);
 
-  // Form fields
-  const [practiceName, setPracticeName] = useState('AarogyaDamu Diabetes Care Clinic');
-  const [registrationNumber, setRegistrationNumber] = useState('KMC-2018-92810');
-  const [council, setCouncil] = useState('Karnataka Medical Council');
-  const [specialty, setSpecialty] = useState('Diabetology & General Medicine');
-  const [consultationFeeInr, setConsultationFeeInr] = useState<number>(600);
-  const [phone, setPhone] = useState('9845012345');
-  const [address, setAddress] = useState('104, Indiranagar 100ft Road');
-  const [city, setCity] = useState('Bengaluru');
-  const [state, setState] = useState('Karnataka');
-  const [postalCode, setPostalCode] = useState('560038');
+  // Form fields (started clean with no hardcoded clinic identity defaults)
+  const [leadClinicianName, setLeadClinicianName] = useState('');
+  const [practiceName, setPracticeName] = useState('');
+  const [registrationNumber, setRegistrationNumber] = useState('');
+  const [council, setCouncil] = useState('');
+  const [specialty, setSpecialty] = useState('');
+  const [consultationFeeInr, setConsultationFeeInr] = useState<number>(0);
+  const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [city, setCity] = useState('');
+  const [state, setState] = useState('');
+  const [postalCode, setPostalCode] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // Facilities state
+  const [facilities, setFacilities] = useState<any[]>([]);
+  const [newFacilityName, setNewFacilityName] = useState('');
+  const [newFacilityAddress, setNewFacilityAddress] = useState('');
+  const [newFacilityCity, setNewFacilityCity] = useState('');
+  const [newFacilityPhone, setNewFacilityPhone] = useState('');
+  const [savingFacilities, setSavingFacilities] = useState(false);
 
   // Staff state
   const [staff, setStaff] = useState<any[]>([]);
+  const [newStaffFullName, setNewStaffFullName] = useState('');
   const [newStaffEmail, setNewStaffEmail] = useState('');
   const [newStaffRole, setNewStaffRole] = useState<'RECEPTIONIST' | 'DOCTOR'>('RECEPTIONIST');
   const [addingStaff, setAddingStaff] = useState(false);
+  const [issuedStaffActivation, setIssuedStaffActivation] = useState<{ email: string; token: string } | null>(null);
+  const [revokingUserId, setRevokingUserId] = useState<string | null>(null);
+
+  // Clinic Patients & Assignment state
+  const [clinicPatients, setClinicPatients] = useState<any[]>([]);
+  const [newPatientName, setNewPatientName] = useState('');
+  const [newPatientEmail, setNewPatientEmail] = useState('');
+  const [newPatientPhone, setNewPatientPhone] = useState('');
+  const [provisioningPatient, setProvisioningPatient] = useState(false);
+  const [issuedPatientActivation, setIssuedPatientActivation] = useState<{ email: string; token: string } | null>(null);
+  const [reassigningPatientId, setReassigningPatientId] = useState<string | null>(null);
 
   const loadAll = async () => {
     setError(null);
@@ -54,18 +80,22 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
       if (pRes.hasPractice && pRes.practice) {
         setPracticeName(pRes.practice.name || '');
         setRegistrationNumber(pRes.practice.registrationNumber || '');
-        setCouncil(pRes.practice.council || 'Karnataka Medical Council');
-        setSpecialty(pRes.practice.specialty || 'Diabetology');
-        setConsultationFeeInr(pRes.practice.consultationFeeInr || 600);
+        setCouncil(pRes.practice.council || '');
+        setSpecialty(pRes.practice.specialty || '');
+        setConsultationFeeInr(pRes.practice.consultationFeeInr || 0);
         setPhone(pRes.practice.phone || '');
         setAddress(pRes.practice.address || '');
-        setCity(pRes.practice.city || 'Bengaluru');
-        setState(pRes.practice.state || 'Karnataka');
-        setPostalCode(pRes.practice.postalCode || '560038');
+        setCity(pRes.practice.city || '');
+        setState(pRes.practice.state || '');
+        setPostalCode(pRes.practice.postalCode || '');
+        setFacilities(Array.isArray(pRes.facilities) ? pRes.facilities : []);
 
-        // Load staff
-        const staffRes = await getPracticeStaff().catch(() => ({ success: false, staff: [] }));
+        const [staffRes, patientsRes] = await Promise.all([
+          getPracticeStaff().catch(() => ({ success: false, staff: [] })),
+          getClinicPatients().catch(() => ({ success: false, patients: [] })),
+        ]);
         if (staffRes.success) setStaff(staffRes.staff);
+        if (patientsRes.success) setClinicPatients(patientsRes.patients);
       }
     } catch (err: any) {
       setError(err.message || 'Failed to load practice settings');
@@ -84,7 +114,7 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
     try {
       if (!hasPractice) {
         await onboardPractice({
-          fullName: 'Dr. Clinician',
+          fullName: leadClinicianName.trim() || 'Clinic Owner',
           practiceName,
           registrationNumber,
           council,
@@ -129,15 +159,117 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
     setAddingStaff(true);
     setError(null);
     setSuccessMessage(null);
+    setIssuedStaffActivation(null);
     try {
-      await addPracticeStaff(newStaffEmail.trim(), newStaffRole);
-      setSuccessMessage(`Added ${newStaffRole} account for ${newStaffEmail}`);
+      const res = await invitePracticeStaffMember({
+        email: newStaffEmail.trim(),
+        role: newStaffRole,
+        ...(newStaffFullName.trim() ? { fullName: newStaffFullName.trim() } : {}),
+      });
+      if (res.requiresActivation && res.activationToken) {
+        setIssuedStaffActivation({ email: newStaffEmail.trim(), token: res.activationToken });
+        setSuccessMessage(`Invited new ${newStaffRole} account for ${newStaffEmail.trim()}. Share the single-use activation token below.`);
+      } else {
+        setSuccessMessage(`Granted ${newStaffRole} access to ${newStaffEmail.trim()}.`);
+      }
       setNewStaffEmail('');
+      setNewStaffFullName('');
       await loadAll();
     } catch (err: any) {
-      setError(err.message || 'Failed to add staff member');
+      setError(err.message || 'Failed to invite staff member');
     } finally {
       setAddingStaff(false);
+    }
+  };
+
+  const handleAddFacility = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFacilityName.trim()) return;
+    setSavingFacilities(true);
+    setError(null);
+    setSuccessMessage(null);
+    try {
+      const updated = [
+        ...facilities,
+        {
+          id: `fac-${Date.now()}`,
+          name: newFacilityName.trim(),
+          address: newFacilityAddress.trim() || undefined,
+          city: newFacilityCity.trim() || undefined,
+          phone: newFacilityPhone.trim() || undefined,
+          isPrimary: facilities.length === 0,
+        },
+      ];
+      await updatePracticeFacilities(updated);
+      setNewFacilityName('');
+      setNewFacilityAddress('');
+      setNewFacilityCity('');
+      setNewFacilityPhone('');
+      setSuccessMessage('Clinic facility saved.');
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to save clinic facility');
+    } finally {
+      setSavingFacilities(false);
+    }
+  };
+
+  const handleProvisionPatient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPatientName.trim() || !newPatientEmail.trim()) return;
+    setProvisioningPatient(true);
+    setError(null);
+    setSuccessMessage(null);
+    setIssuedPatientActivation(null);
+    try {
+      const res = await provisionClinicPatient({
+        email: newPatientEmail.trim(),
+        fullName: newPatientName.trim(),
+        ...(newPatientPhone.trim() ? { phone: newPatientPhone.trim() } : {}),
+      });
+      setIssuedPatientActivation({ email: res.patient.email, token: res.activationToken });
+      setSuccessMessage(`Registered ${res.patient.email}. Provide the single-use activation token to the patient.`);
+      setNewPatientName('');
+      setNewPatientEmail('');
+      setNewPatientPhone('');
+      await loadAll();
+      if (onPracticeUpdated) onPracticeUpdated();
+    } catch (err: any) {
+      setError(err.message || 'Failed to provision patient');
+    } finally {
+      setProvisioningPatient(false);
+    }
+  };
+
+  const handleReassignPatient = async (patientId: string, doctorId: string) => {
+    if (!doctorId) return;
+    setReassigningPatientId(patientId);
+    setError(null);
+    setSuccessMessage(null);
+    try {
+      await assignClinicPatient({ patientId, doctorId, deactivatePrevious: true });
+      setSuccessMessage('Updated patient primary clinician assignment.');
+      await loadAll();
+      if (onPracticeUpdated) onPracticeUpdated();
+    } catch (err: any) {
+      setError(err.message || 'Failed to reassign patient');
+    } finally {
+      setReassigningPatientId(null);
+    }
+  };
+
+  const handleRevokeStaff = async (userId: string, email: string) => {
+    setRevokingUserId(userId);
+    setError(null);
+    setSuccessMessage(null);
+    try {
+      await removePracticeStaff(userId);
+      setSuccessMessage(`Revoked clinic access for ${email}`);
+      await loadAll();
+    } catch (err: any) {
+      setError(err.message || 'Failed to revoke staff access');
+    } finally {
+      setRevokingUserId(null);
     }
   };
 
@@ -163,9 +295,10 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
           </button>
         </div>
 
-        {/* Tab Selector */}
-        <div className="flex border-b border-outline-variant/20 bg-surface-container-low/50 px-6 gap-2 pt-2">
+        {/* Tabs: Practice Profile | Facilities | Staff | Patients */}
+        <div className="flex flex-wrap border-b border-outline-variant/20 bg-surface-container-low/50 px-6 gap-2 pt-2">
           <button
+            type="button"
             onClick={() => setActiveTab('PROFILE')}
             className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-label font-bold transition ${
               activeTab === 'PROFILE'
@@ -176,14 +309,40 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
             <Building2 className="h-4 w-4" /> Practice Profile
           </button>
           <button
+            type="button"
+            disabled={!hasPractice}
+            onClick={() => setActiveTab('FACILITIES')}
+            className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-label font-bold transition disabled:opacity-40 ${
+              activeTab === 'FACILITIES'
+                ? 'border-primary text-primary bg-surface-container-lowest rounded-t-xl'
+                : 'border-transparent text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            Facilities ({facilities.length})
+          </button>
+          <button
+            type="button"
+            disabled={!hasPractice}
             onClick={() => setActiveTab('STAFF')}
-            className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-label font-bold transition ${
+            className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-label font-bold transition disabled:opacity-40 ${
               activeTab === 'STAFF'
                 ? 'border-primary text-primary bg-surface-container-lowest rounded-t-xl'
                 : 'border-transparent text-on-surface-variant hover:text-on-surface'
             }`}
           >
             <Users className="h-4 w-4" /> Staff Accounts ({staff.length})
+          </button>
+          <button
+            type="button"
+            disabled={!hasPractice}
+            onClick={() => setActiveTab('PATIENTS')}
+            className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-label font-bold transition disabled:opacity-40 ${
+              activeTab === 'PATIENTS'
+                ? 'border-primary text-primary bg-surface-container-lowest rounded-t-xl'
+                : 'border-transparent text-on-surface-variant hover:text-on-surface'
+            }`}
+          >
+            Clinic Patients ({clinicPatients.length})
           </button>
         </div>
 
@@ -206,6 +365,21 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
           {/* TAB 1: PRACTICE PROFILE */}
           {activeTab === 'PROFILE' && (
             <form onSubmit={handleSaveProfile} className="space-y-4 font-body">
+              {!hasPractice && (
+                <div>
+                  <label className="block text-xs font-label font-semibold text-on-surface-variant mb-1">
+                    Lead Clinician Full Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={leadClinicianName}
+                    onChange={(e) => setLeadClinicianName(e.target.value)}
+                    placeholder="Enter your full clinical name"
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                  />
+                </div>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-label font-semibold text-on-surface-variant mb-1">
@@ -332,21 +506,96 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
             </form>
           )}
 
-          {/* TAB 2: STAFF MANAGEMENT */}
+          {/* TAB 2: CLINIC FACILITIES */}
+          {activeTab === 'FACILITIES' && (
+            <div className="space-y-5 font-body">
+              <form onSubmit={handleAddFacility} className="p-5 rounded-2xl border border-outline-variant/30 bg-surface-container-low/70 space-y-3">
+                <h4 className="text-sm font-headline font-bold text-on-surface">Add Clinic Facility Location</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Facility name (e.g., Main OPD Wing)"
+                    value={newFacilityName}
+                    onChange={(e) => setNewFacilityName(e.target.value)}
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+                  />
+                  <input
+                    type="text"
+                    placeholder="City"
+                    value={newFacilityCity}
+                    onChange={(e) => setNewFacilityCity(e.target.value)}
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Street address"
+                    value={newFacilityAddress}
+                    onChange={(e) => setNewFacilityAddress(e.target.value)}
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Contact phone"
+                    value={newFacilityPhone}
+                    onChange={(e) => setNewFacilityPhone(e.target.value)}
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingFacilities}
+                    className="rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-label font-bold hover:bg-primary-container transition disabled:opacity-50"
+                  >
+                    {savingFacilities ? 'Saving...' : 'Add Facility'}
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                {facilities.map((f) => (
+                  <div key={f.id} className="p-4 rounded-xl border border-outline-variant/30 bg-surface-container-lowest flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-bold text-on-surface">{f.name}</span>
+                      {f.isPrimary && (
+                        <span className="ml-2 rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700 border border-teal-200">Primary</span>
+                      )}
+                      <p className="text-on-surface-variant mt-0.5">{[f.address, f.city, f.phone].filter(Boolean).join(' • ') || 'Primary clinic address'}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: STAFF MANAGEMENT */}
           {activeTab === 'STAFF' && (
             <div className="space-y-5">
-              {/* Add Staff Member Form */}
+              {/* Invite / Add Staff Member Form */}
               <form onSubmit={handleAddStaff} className="p-5 rounded-2xl border border-outline-variant/30 bg-surface-container-low/70 space-y-3 font-body">
-                <h4 className="text-sm font-headline font-bold text-on-surface">Add Staff Account</h4>
+                <h4 className="text-sm font-headline font-bold text-on-surface">Invite or Grant Staff Account</h4>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="md:col-span-2">
+                  <div>
+                    <label className="block text-xs font-label font-semibold text-on-surface-variant mb-1">
+                      Full Name (for new invite)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Dr. Full Name"
+                      value={newStaffFullName}
+                      onChange={(e) => setNewStaffFullName(e.target.value)}
+                      className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                    />
+                  </div>
+                  <div>
                     <label className="block text-xs font-label font-semibold text-on-surface-variant mb-1">
                       Staff Member Email *
                     </label>
                     <input
                       type="email"
                       required
-                      placeholder="receptionist@aarogyadamu.local"
+                      placeholder="clinician@yourclinic.org"
                       value={newStaffEmail}
                       onChange={(e) => setNewStaffEmail(e.target.value)}
                       className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
@@ -359,18 +608,26 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
                       onChange={(e) => setNewStaffRole(e.target.value as any)}
                       className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs font-body font-medium text-on-surface focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
                     >
-                      <option value="RECEPTIONIST">Receptionist (Admin & Billing Only)</option>
+                      <option value="RECEPTIONIST">Receptionist (Admin &amp; Billing)</option>
                       <option value="DOCTOR">Associate Doctor (Full Clinical)</option>
                     </select>
                   </div>
                 </div>
+                {issuedStaffActivation && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                    <div className="font-bold">Single-Use Activation Token for {issuedStaffActivation.email} (24h expiry):</div>
+                    <div className="font-mono break-all select-all bg-white px-2.5 py-1.5 rounded border border-amber-200">
+                      {issuedStaffActivation.token}
+                    </div>
+                  </div>
+                )}
                 <div className="flex justify-end">
                   <button
                     type="submit"
                     disabled={addingStaff}
                     className="rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-label font-bold hover:bg-primary-container transition disabled:opacity-50 shadow-sm"
                   >
-                    {addingStaff ? 'Adding...' : 'Grant Practice Access'}
+                    {addingStaff ? 'Inviting...' : 'Invite / Grant Practice Access'}
                   </button>
                 </div>
               </form>
@@ -384,6 +641,7 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
                       <th className="px-4 py-3">Email</th>
                       <th className="px-4 py-3">Role</th>
                       <th className="px-4 py-3">Joined</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-outline-variant/15">
@@ -407,8 +665,121 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
                         <td className="px-4 py-2.5 text-on-surface-variant font-mono">
                           {new Date(s.joinedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
                         </td>
+                        <td className="px-4 py-2.5 text-right">
+                          {s.role !== 'OWNER' ? (
+                            <button
+                              type="button"
+                              disabled={revokingUserId === s.userId}
+                              onClick={() => handleRevokeStaff(s.userId, s.email)}
+                              className="rounded-lg border border-error/30 px-2.5 py-1 text-[11px] font-label font-semibold text-error hover:bg-error-container/30 transition disabled:opacity-50"
+                            >
+                              {revokingUserId === s.userId ? 'Revoking...' : 'Revoke'}
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-on-surface-variant">Owner</span>
+                          )}
+                        </td>
                       </tr>
                     ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: CLINIC PATIENTS & DOCTOR ASSIGNMENT */}
+          {activeTab === 'PATIENTS' && (
+            <div className="space-y-5 font-body">
+              <form onSubmit={handleProvisionPatient} className="p-5 rounded-2xl border border-outline-variant/30 bg-surface-container-low/70 space-y-3">
+                <h4 className="text-sm font-headline font-bold text-on-surface">Register &amp; Invite Clinic Patient</h4>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Patient full name *"
+                    value={newPatientName}
+                    onChange={(e) => setNewPatientName(e.target.value)}
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+                  />
+                  <input
+                    type="email"
+                    required
+                    placeholder="Patient email *"
+                    value={newPatientEmail}
+                    onChange={(e) => setNewPatientEmail(e.target.value)}
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Emergency/phone (optional)"
+                    value={newPatientPhone}
+                    onChange={(e) => setNewPatientPhone(e.target.value)}
+                    className="w-full rounded-xl border border-outline-variant/40 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+                  />
+                </div>
+                {issuedPatientActivation && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                    <div className="font-bold">Single-Use Patient Activation Token for {issuedPatientActivation.email} (24h expiry):</div>
+                    <div className="font-mono break-all select-all bg-white px-2.5 py-1.5 rounded border border-amber-200">
+                      {issuedPatientActivation.token}
+                    </div>
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={provisioningPatient}
+                    className="rounded-xl bg-primary text-on-primary px-4 py-2 text-xs font-label font-bold hover:bg-primary-container transition disabled:opacity-50"
+                  >
+                    {provisioningPatient ? 'Provisioning...' : 'Register Patient & Issue Token'}
+                  </button>
+                </div>
+              </form>
+
+              <div className="rounded-2xl border border-outline-variant/30 overflow-hidden shadow-sm">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-surface-container-low font-label font-bold text-on-surface-variant uppercase tracking-wider text-[11px] border-b border-outline-variant/20">
+                    <tr>
+                      <th className="px-4 py-3">Patient</th>
+                      <th className="px-4 py-3">Assigned Clinician</th>
+                      <th className="px-4 py-3 text-right">Reassign Doctor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-outline-variant/15">
+                    {clinicPatients.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="px-4 py-6 text-center text-on-surface-variant">
+                          No patients assigned in this clinic yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      clinicPatients.map((pt) => {
+                        const assignableDoctors = staff.filter((s) => s.role === 'OWNER' || s.role === 'DOCTOR');
+                        return (
+                          <tr key={pt.assignmentId}>
+                            <td className="px-4 py-2.5">
+                              <div className="font-bold text-on-surface">{pt.patientName}</div>
+                              <div className="text-[11px] text-on-surface-variant">{pt.patientEmail}</div>
+                            </td>
+                            <td className="px-4 py-2.5 text-on-surface-variant">{pt.doctorName}</td>
+                            <td className="px-4 py-2.5 text-right">
+                              <select
+                                disabled={reassigningPatientId === pt.patientId}
+                                value={pt.doctorId}
+                                onChange={(e) => void handleReassignPatient(pt.patientId, e.target.value)}
+                                className="rounded-lg border border-outline-variant/40 bg-surface-container-lowest px-2.5 py-1 text-xs text-on-surface"
+                              >
+                                {assignableDoctors.map((doc) => (
+                                  <option key={doc.userId} value={doc.userId}>
+                                    {doc.fullName} ({doc.role})
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -419,7 +790,7 @@ export const PracticeSettingsModal: FC<Props> = ({ onClose, onPracticeUpdated })
         {/* Footer */}
         <div className="border-t border-outline-variant/20 px-6 py-4 bg-surface-container-low/50 flex items-center justify-between font-body">
           <div className="text-xs text-on-surface-variant">
-            AarogyaDamu Healthcare Practice Platform • Synthetic-Data Pilot Ready
+            Diabetes Care Clinical Practice Platform
           </div>
           <button
             onClick={onClose}

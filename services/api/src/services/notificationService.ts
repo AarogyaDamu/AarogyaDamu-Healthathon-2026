@@ -84,23 +84,23 @@ export class NotificationService {
     switch (category) {
       case 'MEDICATION':
         return {
-          previewTitle: 'AarogyaDamu Med Reminder',
+          previewTitle: 'Diabetes Care Med Reminder',
           previewMessage: 'You have a scheduled medication reminder.',
         };
       case 'TASK':
         return {
-          previewTitle: 'AarogyaDamu Care Task',
+          previewTitle: 'Diabetes Care Task',
           previewMessage: 'You have a pending care routine activity.',
         };
       case 'APPOINTMENT':
         return {
-          previewTitle: 'AarogyaDamu Appointment',
+          previewTitle: 'Diabetes Care Appointment',
           previewMessage: 'An update is available for your healthcare consultation.',
         };
       case 'HEALTH_LOGGING':
         return {
           previewTitle: 'Health Tracking Reminder',
-          previewMessage: 'Reminder to log your health observations in AarogyaDamu.',
+          previewMessage: 'Reminder to log your health observations in Diabetes Care.',
         };
       case 'CONSULTATION':
         return {

@@ -788,7 +788,7 @@ export default function AskDamu() {
 
         <div className="flex items-center justify-between text-[10px] text-slate-400 px-1 pt-0.5">
           <span>Damu answers from your verified health logs. Always follow physician advice.</span>
-          <span className="font-semibold text-slate-500">AarogyaDamu v3.0</span>
+          <span className="font-semibold text-slate-500">Diabetes Care v3.0</span>
         </div>
       </div>
     </div>

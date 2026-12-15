@@ -296,7 +296,7 @@ export async function getCarePlan(
   } else {
     const goalsStr = cp.goals.length > 0 ? cp.goals.map(g => `${g.title}${g.targetValue ? ` (${g.targetValue})` : ''}`).join(', ') : 'Maintain glycemic control';
     const instructionsStr = cp.doctorInstructions ? ` Doctor instructions: "${cp.doctorInstructions}"` : '';
-    summary = `Care Plan "${cp.title}": Diagnosis: ${cp.diagnosis || 'Type 2 Diabetes'}. Key Goals: ${goalsStr}.${instructionsStr}`;
+    summary = `Care Plan "${cp.title}": Diagnosis: ${cp.diagnosis || 'Not recorded'}. Key Goals: ${goalsStr}.${instructionsStr}`;
 
     sources.push({
       type: 'CARE_PLAN',
@@ -595,7 +595,7 @@ export async function explainReminderTool(
   patientId: string,
   query: string
 ): Promise<ToolExecutionOutput> {
-  const summary = `Care Reminders in AarogyaDamu are scheduled directly from your doctor's prescribed care plan, medication schedules, or upcoming appointments.
+  const summary = `Care Reminders in Diabetes Care are scheduled directly from your doctor's prescribed care plan, medication schedules, or upcoming appointments.
 • Medication Reminders: Help you remember doses at the exact times prescribed by your clinician.
 • Care Task Reminders: Remind you to complete physician-assigned activities (like checking fasting sugars or foot care).
 • Appointment Reminders: Ensure you don't miss scheduled clinical follow-up reviews.
@@ -815,7 +815,7 @@ export async function prepareConsultationSummaryTool(patientId: string): Promise
   ]);
 
   const summary = `### PRE-CONSULTATION CLINICAL BRIEFING
-• Patient: ${profile?.fullName || 'Selected Patient'} (${profile?.diabetesType || 'Type 2 Diabetes'}, diagnosed ${profile?.diagnosisYear || 'N/A'})
+• Patient: ${profile?.fullName || 'Selected Patient'} (${profile?.diabetesType && profile.diabetesType !== 'UNKNOWN' ? profile.diabetesType : 'Not recorded'}, diagnosed ${profile?.diagnosisYear ?? 'Not recorded'})
 • Target Fasting Range: ${profile?.targetFastingMin || 80}–${profile?.targetFastingMax || 130} mg/dL
 • Latest Glucose Observation: ${latestObs ? `${latestObs.numericValue} ${latestObs.unit} (${latestObs.context}, ${latestObs.observedAt.toISOString().slice(0, 10)})` : 'None documented'}
 • Active Regimen: ${meds.length > 0 ? meds.map((m) => `${m.medicationName} (${m.dosage}, ${m.frequency})`).join(', ') : 'No active medications'}
@@ -867,7 +867,7 @@ export async function draftReminderTool(
 • Title: "${title}"
 • Scheduled Time: ${time} daily
 • Purpose: Help maintain steady diabetes self-monitoring habits.
-Click "Confirm Reminder" to activate this notification in your AarogyaDamu account.`;
+Click "Confirm Reminder" to activate this notification in your Diabetes Care account.`;
 
   return {
     toolName: 'tool_draft_reminder',
@@ -966,7 +966,7 @@ export async function prepareReviewChecklistTool(patientId: string): Promise<Too
   ]);
 
   const summary = `Pre-populated 17-Point Clinical Review Checklist:
-• Patient Baseline: ${profile?.fullName || 'Patient'} (${profile?.diabetesType || 'Type 2 Diabetes'})
+• Patient Baseline: ${profile?.fullName || 'Patient'} (${profile?.diabetesType && profile.diabetesType !== 'UNKNOWN' ? profile.diabetesType : 'Not recorded'})
 • CGM Sensor Data: ${cgmCount} readings available for TIR/CV calculation
 • Laboratory & Vitals: ${obsCount} observations recorded
 • Active Medications: ${meds.length} prescriptions ready for clinician verification

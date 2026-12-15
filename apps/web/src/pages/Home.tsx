@@ -1,31 +1,31 @@
+import {
+    Activity,
+    AlertOctagon,
+    AlertTriangle,
+    ArrowRight,
+    Calendar,
+    Check,
+    CheckCircle2,
+    ChevronRight,
+    Clock,
+    Compass,
+    FileText,
+    FileUp,
+    Flame,
+    HeartPulse,
+    MessageSquare,
+    ShieldCheck,
+    Sparkles,
+    Stethoscope,
+    Target,
+    TrendingDown,
+    TrendingUp,
+    User,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../api/client';
-import { SkeletonBlock } from '../components/StateViews';
 import type { DashboardResponse, HealthObservation } from '../api/types';
-import {
-  Calendar,
-  Clock,
-  Activity,
-  ArrowRight,
-  CheckCircle2,
-  Stethoscope,
-  User,
-  AlertTriangle,
-  FileUp,
-  MessageSquare,
-  FileText,
-  Flame,
-  Sparkles,
-  AlertOctagon,
-  Check,
-  TrendingUp,
-  TrendingDown,
-  ChevronRight,
-  ShieldCheck,
-  HeartPulse,
-  Target,
-  Compass,
-} from 'lucide-react';
+import { SkeletonBlock } from '../components/StateViews';
 
 export default function Home({ onNavigate }: { onNavigate: (tab: string) => void }) {
   const [data, setData] = useState<DashboardResponse | null>(null);
@@ -215,8 +215,8 @@ export default function Home({ onNavigate }: { onNavigate: (tab: string) => void
               <div>
                 <h3 className="text-sm font-bold text-slate-900">{data.profile?.fullName || 'Patient'}</h3>
                 <p className="text-xs text-slate-500">
-                  Condition: {(data.profile?.diabetesType || 'TYPE_2_DIABETES').replace(/_/g, ' ')} • Diagnosed{' '}
-                  {data.profile?.diagnosisYear || 'N/A'}
+                  Condition: {(data.profile?.diabetesType && data.profile.diabetesType !== 'UNKNOWN' ? data.profile.diabetesType : 'Not recorded').replace(/_/g, ' ')} • Diagnosed{' '}
+                  {data.profile?.diagnosisYear ?? 'Not recorded'}
                 </p>
               </div>
               <span className="px-3 py-1 rounded-full bg-teal-50 text-teal-800 text-xs font-bold border border-teal-100 flex items-center gap-1.5">

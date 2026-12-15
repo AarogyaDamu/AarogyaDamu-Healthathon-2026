@@ -10,6 +10,10 @@ Asset handling: metadata was inspected only; the video was not edited, transcode
 
 The local source and automated tests were inspected and run. The hosted API and database were not used for a clinical workflow because Neon backup/restore and the authorized six-migration disposable-branch gates were unavailable. Therefore, “local verified” below means source plus automated evidence, not hosted end-to-end verification.
 
+The live API also remains on the older readiness implementation that probes `_security_vault` on every health request and logs the expected `42501` denial. A local source repair removes that recurring unauthorized query; it has not been deployed, so hosted parity and hosted smoke remain unverified.
+
+Local browser smoke: Chrome loaded the Doctor Web login at `http://127.0.0.1:5173/` and showed the synthetic-only environment banner. The API refresh/session check failed because the API could not connect to a local database. Responsive registration, login, and downstream workflows were not browser-accepted. Re-run in a local pilot environment with working PostgreSQL before marking these verified.
+
 | Video chapter | Current implementation and access path | Classification in this pass | Evidence / limitation |
 |---|---|---|---|
 | 01 Introduction | Doctor Web shell, authentication provider, and workstation composition | Implemented locally; hosted login unverified | Doctor Web build passed; hosted static shell returned HTTP 200 |

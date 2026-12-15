@@ -2,6 +2,14 @@
 
 ## Current release gate — 2026-12-15
 
+### Blocker-resolution update
+
+The recurring `_security_vault` error is understood: the live API's readiness path performs an intentional forbidden SELECT as `aarogyadamu_app`, which PostgreSQL correctly rejects with `42501`. The local source now removes that SELECT from recurring readiness and retains the privilege-isolation check; the one-shot hosted preflight remains responsible for the negative probe. The repair has not been pushed or deployed.
+
+The six authorized migrations and three later migration directories were reviewed without execution. Neon backup/restore and disposable-branch evidence remain prerequisites. The current pass did not stage, commit, push, deploy, or write to a hosted database.
+
+Local continuation evidence: the real Doctor Web page rendered in Chrome at `http://127.0.0.1:5173/` with the synthetic-only banner, then showed an API session verification failure because no local API/database was available. Web tests passed 69/69, mobile tests 86/86, mocked registration tests 4/4, and the vault readiness regression 1/1. Local PostgreSQL startup was blocked by Windows Docker port-binding restrictions and WSL `E_ACCESSDENIED`; do not treat this as DB integration evidence.
+
 The existing Render services were inspected through the authenticated CLI. API auto-deploy is `no`; Doctor Web and Patient Web auto-deploy are `yes`. The live API is still on deployment `dep-dc62asmi0phs73fj05jg` / commit `9e515da`, while both static portals are live on deployment `dep-dcddcvjm8hqs73a3k7v0` and `dep-dcddcvi9lscs73e79ri0` / commit `12f101b`.
 
 Do not push the local registration implementation until the API has passed the Neon backup/restore and migration gates. A push with the current static-site settings would otherwise publish a Doctor Web client that expects `POST /api/practice/patients/provision` while the API remains on the older deployment.

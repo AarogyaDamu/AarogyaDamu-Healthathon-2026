@@ -31,13 +31,32 @@ router.get('/active/:patientId', async (req: Request, res: Response) => {
 
     updateTenantContext({ patientId });
 
-    // Get doctor practice ID
-    const membership = await prisma.practiceMembership.findFirst({
+    // Resolve active clinic practice from verified membership (never a hardcoded fallback ID)
+    let membership = await prisma.practiceMembership.findFirst({
       where: { userId: actor.id, isActive: true },
+      orderBy: { createdAt: 'asc' },
     });
-    const practiceId = membership?.practiceId || 'cedf16cd-dbb8-41cb-80d9-bee4d2d85e70';
+    if (!membership && !actor.isClinician) {
+      const assignment = await prisma.doctorPatientAssignment.findFirst({
+        where: { patientId, status: 'ACTIVE' },
+        select: { doctorId: true },
+      });
+      if (assignment) {
+        membership = await prisma.practiceMembership.findFirst({
+          where: { userId: assignment.doctorId, isActive: true },
+          orderBy: { createdAt: 'asc' },
+        });
+      }
+    }
+    if (!membership?.practiceId) {
+      res.status(403).json({
+        error: 'An active clinic practice membership is required before opening a clinical review encounter.',
+        code: 'PRACTICE_MEMBERSHIP_REQUIRED',
+      });
+      return;
+    }
 
-    const encounter = await ClinicalReviewService.getOrCreateEncounter(patientId, practiceId);
+    const encounter = await ClinicalReviewService.getOrCreateEncounter(patientId, membership.practiceId);
     res.json({ success: true, encounter });
   } catch (err: any) {
     res.status(400).json({ error: err.message });

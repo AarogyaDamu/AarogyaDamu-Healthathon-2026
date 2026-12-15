@@ -169,7 +169,7 @@ CRITICAL SAFETY RULE: Never stop, double, or adjust your prescribed medication o
     summary: 'Maximize your doctor consultation by bringing organized glucose logs, medication adherence history, lab results, and written questions.',
     content: `How to prepare for an effective diabetes follow-up consultation:
 1. Records to Bring:
-   • Blood glucose log (fasting and post-meal readings from the AarogyaDamu Health Vault).
+   • Blood glucose log (fasting and post-meal readings from the Diabetes Care Health Vault).
    • Complete list of all current medications, dosages, and exact schedules.
    • Adherence notes (any missed doses, side effects, or episodes of hypoglycemia).
    • Recent laboratory test reports (HbA1c, lipid profile, kidney function/eGFR, urine microalbumin).

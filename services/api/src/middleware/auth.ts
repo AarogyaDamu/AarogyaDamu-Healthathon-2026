@@ -34,7 +34,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
   let decoded: AuthTokenPayload;
   try {
-    const payload = jwt.verify(token, env.JWT_SECRET);
+    const payload = jwt.verify(token, env.JWT_SECRET, {
+      issuer: env.JWT_ISSUER,
+      audience: env.JWT_AUDIENCE,
+    });
     if (typeof payload === 'string') {
       res.status(401).json({ error: 'Session token expired or corrupted' });
       return;

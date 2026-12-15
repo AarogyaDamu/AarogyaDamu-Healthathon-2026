@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import DoctorDashboard from '../pages/DoctorDashboard';
 import { PracticeSettingsModal } from './PracticeSettingsModal';
+import { OwnerUsageDashboard } from './OwnerUsageDashboard';
 import { apiFetch } from '../api/client';
 
 interface DoctorWorkstationProps {
@@ -32,21 +33,25 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
   unreadCount = 0,
 }) => {
   const sanitizeDoctorName = (rawName?: string | null) => {
-    if (!rawName) return 'Dr. Rupam Choudhary (Diabetologist)';
-    const lower = rawName.toLowerCase();
-    if (lower.includes('kulkarni') || lower.includes('anjali')) {
-      return 'Dr. Rupam Choudhary (Diabetologist)';
-    }
-    return rawName;
+    if (!rawName || !rawName.trim()) return 'Attending Clinician';
+    return rawName.trim();
   };
 
   const sanitizeDoctorEmail = (rawEmail?: string | null) => {
-    if (!rawEmail) return 'dr.rc@aarogyadamu.local';
-    const lower = rawEmail.toLowerCase();
-    if (lower.includes('kulkarni') || lower.includes('anjali')) {
-      return 'dr.rc@aarogyadamu.local';
+    if (!rawEmail || !rawEmail.trim()) return '';
+    return rawEmail.trim();
+  };
+
+  const computeClinicianInitials = (name: string) => {
+    const cleaned = name.replace(/^Dr\.?\s+/i, '').trim();
+    const parts = cleaned.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
     }
-    return rawEmail;
+    if (parts.length === 1 && parts[0].length >= 2) {
+      return parts[0].slice(0, 2).toUpperCase();
+    }
+    return 'DR';
   };
 
   const [clinicianInfo, setClinicianInfo] = useState<{ name: string; title: string; facility: string }>({
@@ -60,6 +65,18 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
   const [showLogoutConfirmation, setShowLogoutConfirmation] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+  const [practiceRole, setPracticeRole] = useState<string | null>(null);
+  const [workspaceMode, setWorkspaceMode] = useState<'CLINICAL' | 'OWNER_USAGE'>('CLINICAL');
+
+  useEffect(() => {
+    apiFetch<{ hasPractice?: boolean; role?: string }>('/practice/current')
+      .then((res) => {
+        if (res?.hasPractice && typeof res.role === 'string') {
+          setPracticeRole(res.role);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     setClinicianInfo((current) => ({
@@ -67,23 +84,6 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
       name: sanitizeDoctorName(doctorName || current.name),
     }));
   }, [doctorName]);
-
-  // Fetch clinician profile
-  useEffect(() => {
-    apiFetch<{ profile?: { fullName?: string; primaryClinician?: string } }>('/profile/me')
-      .then((res) => {
-        if (res.profile?.fullName) {
-          setClinicianInfo((prev) => ({
-            ...prev,
-            name: sanitizeDoctorName(res.profile?.fullName || prev.name),
-            facility: res.profile?.primaryClinician || prev.facility,
-          }));
-        }
-      })
-      .catch((error) => {
-        console.error('Unable to load doctor profile details:', error);
-      });
-  }, []);
 
   const confirmLogout = async () => {
     setLogoutPending(true);
@@ -107,16 +107,16 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
           {/* Brand & Specialty */}
           <div className="flex items-center gap-4">
             <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-xl bg-[#004D4D] flex items-center justify-center p-1.5 shadow-sm ring-1 ring-teal-400/30">
+              <div className="h-10 w-10 rounded-xl bg-white flex items-center justify-center p-1.5 shadow-sm ring-1 ring-teal-400/30">
                 <img
-                  src="/aarogyadamu_logo.svg"
-                  alt="AarogyaDamu Logo"
+                  src="/diabetes_care_logo.svg"
+                  alt="Diabetes Care Logo"
                   className="h-7 w-7 object-contain"
                 />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-base font-bold text-white tracking-tight leading-tight">AarogyaDamu</span>
+                  <span className="text-base font-bold text-white tracking-tight leading-tight">Diabetes Care</span>
                   {isSyntheticDemo && (
                     <span
                       title="SYNTHETIC DEMO DATA — NOT A REAL PATIENT RECORD"
@@ -128,7 +128,7 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
                 </div>
                 <div className="flex items-center gap-2 text-xs text-slate-300 font-medium mt-0.5">
                   <span className="text-slate-200 font-semibold">{displayName}</span>
-                  {clinicianInfo.facility && clinicianInfo.facility !== 'AarogyaDamu' && (
+                  {clinicianInfo.facility && clinicianInfo.facility !== 'Diabetes Care' && clinicianInfo.facility !== 'AarogyaDamu' && (
                     <>
                       <span className="text-slate-500">•</span>
                       <span className="text-slate-400">{clinicianInfo.facility}</span>
@@ -141,6 +141,28 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
 
           {/* Quick Actions & Clinician Menu */}
           <div className="flex items-center gap-3">
+            {practiceRole === 'OWNER' && (
+              <div className="flex items-center rounded-lg border border-[#1E2D45] bg-[#17243A] p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('CLINICAL')}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    workspaceMode === 'CLINICAL' ? 'bg-teal-600 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Workstation
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceMode('OWNER_USAGE')}
+                  className={`rounded-md px-2.5 py-1 transition-colors ${
+                    workspaceMode === 'OWNER_USAGE' ? 'bg-teal-600 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Owner Analytics
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={onToggleNotifications}
@@ -164,7 +186,7 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
                 className="flex items-center gap-2.5 rounded-lg border border-[#1E2D45] bg-[#17243A] px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-[#1E2D45] hover:text-white"
               >
                 <div className="h-6 w-6 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/30 flex items-center justify-center font-bold text-[11px]">
-                  RC
+                  {computeClinicianInitials(displayName)}
                 </div>
                 <span className="truncate max-w-[220px]">{displayName}</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -227,7 +249,11 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
 
       {/* Main Workspace Canvas */}
       <main className="w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1 flex flex-col">
-        <DoctorDashboard />
+        {workspaceMode === 'OWNER_USAGE' && practiceRole === 'OWNER' ? (
+          <OwnerUsageDashboard />
+        ) : (
+          <DoctorDashboard />
+        )}
       </main>
 
       {/* Profile Modal */}
@@ -281,7 +307,7 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
         <PracticeSettingsModal
           onClose={() => setShowSettings(false)}
           onPracticeUpdated={() => {
-            apiFetch<{ profile?: { fullName?: string; primaryClinician?: string } }>('/profile/me')
+            apiFetch<{ profile?: { fullName?: string; primaryClinician?: string } }>('/profile')
               .then((res) => {
                 if (res.profile?.fullName) {
                   setClinicianInfo((prev) => ({
@@ -335,7 +361,7 @@ export const DoctorWorkstation: FC<DoctorWorkstationProps> = ({
 
       {/* Clinician Footer */}
       <footer className="border-t border-slate-200 bg-white py-3.5 text-center text-xs text-slate-500 font-medium">
-        AarogyaDamu Healthcare Platform • ABDM & FHIR R4 Compliant Clinical Safety
+        Diabetes Care Healthcare Platform • Your Personal Diabetes Management Companion • ABDM &amp; FHIR R4 Clinical Safety
       </footer>
     </div>
   );

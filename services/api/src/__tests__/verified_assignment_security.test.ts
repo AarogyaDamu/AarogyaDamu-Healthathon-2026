@@ -1,13 +1,14 @@
+import { PrismaClient } from '@prisma/client';
+import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import bcrypt from 'bcryptjs';
 import request from 'supertest';
-import { PrismaClient } from '@prisma/client';
-import { withTenantTransaction } from '../db/tenantContext';
+import { runWithTenantContext, withTenantTransaction } from '../db/tenantContext';
+import { PracticeService } from '../services/practiceService';
 
 describe('verified appointment assignment boundary (real PostgreSQL and restricted HTTP)', () => {
-  const ownerUrl = process.env.DATABASE_URL!;
+  const ownerUrl = process.env.AAROGYADAMU_TEST_ADMIN_DATABASE_URL || process.env.DATABASE_URL!;
   const owner = new PrismaClient({ datasources: { db: { url: ownerUrl } } });
   let runtime: PrismaClient;
   let httpApp: any;
@@ -59,14 +60,30 @@ describe('verified appointment assignment boundary (real PostgreSQL and restrict
   });
 
   test('runtime role and effective assignment policies reject direct self-assignment, activation and transfer', async () => {
-    const {patient,doctor}=await pair(); const other=await user();
+    const {patient,doctor}=await pair(); const ownerActor=await user(true); const other=await user(); const wrongClinicPatient=await user(); const crossClinicPatient=await user();
     const practice=await owner.practice.create({data:{name:'Synthetic security practice',slug:crypto.randomUUID(),registrationNumber:'SYNTHETIC'}});
-    await owner.practiceMembership.create({data:{practiceId:practice.id,userId:doctor.id,role:'DOCTOR'}});
+    const otherPractice=await owner.practice.create({data:{name:'Synthetic other practice',slug:crypto.randomUUID(),registrationNumber:'SYNTHETIC'}});
+    await owner.practiceMembership.createMany({data:[
+      {practiceId:practice.id,userId:doctor.id,role:'DOCTOR'},
+      {practiceId:practice.id,userId:ownerActor.id,role:'OWNER'},
+    ]});
+    await runWithTenantContext({userId:ownerActor.id,role:'OWNER',practiceId:practice.id},()=>PracticeService.assignOrReassignPatient({
+      actorUserId:ownerActor.id,
+      practiceId:practice.id,
+      patientId:wrongClinicPatient.id,
+      targetDoctorId:doctor.id,
+    }));
+    expect((await owner.patientProfile.findUniqueOrThrow({where:{userId:wrongClinicPatient.id}})).primaryClinician).toBe('Synthetic assignment security fixture');
     const ctx=context(doctor.id,patient.id,practice.id);
     const roles=await runtime.$queryRawUnsafe<any[]>('SELECT current_user AS role, rolsuper, rolbypassrls FROM pg_roles WHERE rolname=current_user');
     expect(roles[0]).toMatchObject({role:'aarogyadamu_app',rolsuper:false,rolbypassrls:false});
     const policies=await owner.$queryRawUnsafe<any[]>(`SELECT policyname,cmd FROM pg_policies WHERE tablename='DoctorPatientAssignment'`);
-    expect(policies).toEqual([{policyname:'assignment_read',cmd:'SELECT'}]);
+    expect(policies).toEqual(expect.arrayContaining([
+      {policyname:'assignment_read',cmd:'SELECT'},
+      {policyname:'assignment_clinic_worker_select',cmd:'SELECT'},
+      {policyname:'assignment_clinic_worker_insert',cmd:'INSERT'},
+      {policyname:'assignment_clinic_worker_update',cmd:'UPDATE'},
+    ]));
     await sqlDenied('practice peer INSERT ACTIVE',()=>withTenantTransaction(runtime,ctx,tx=>tx.doctorPatientAssignment.create({data:{doctorId:doctor.id,patientId:patient.id,status:'ACTIVE'}})));
     const pending=await owner.doctorPatientAssignment.create({data:{doctorId:doctor.id,patientId:patient.id,status:'PENDING'}});
     const activated=await withTenantTransaction(runtime,ctx,tx=>tx.doctorPatientAssignment.updateMany({where:{id:pending.id},data:{status:'ACTIVE'}}));
@@ -75,6 +92,27 @@ describe('verified appointment assignment boundary (real PostgreSQL and restrict
     const transfer=await withTenantTransaction(runtime,ctx,tx=>tx.doctorPatientAssignment.updateMany({where:{id:pending.id},data:{patientId:other.id}}));
     expect(transfer.count).toBe(0); evidence.push({label:'direct transfer',affectedRows:0});
     expect((await owner.doctorPatientAssignment.findUniqueOrThrow({where:{id:pending.id}})).patientId).toBe(patient.id);
+    await withTenantTransaction(runtime,{userId:doctor.id,practiceId:practice.id,workerScope:'INVITATION_WORKER'},tx=>tx.doctorPatientAssignment.create({data:{doctorId:doctor.id,patientId:other.id,status:'ACTIVE'}}));
+    await sqlDenied('owner worker cross-clinic assignment',()=>withTenantTransaction(runtime,{userId:ownerActor.id,practiceId:otherPractice.id,workerScope:'INVITATION_WORKER'},tx=>tx.doctorPatientAssignment.create({data:{doctorId:doctor.id,patientId:crossClinicPatient.id,status:'ACTIVE'}})));
+    await owner.doctorPatientAssignment.update({where:{doctorId_patientId:{doctorId:doctor.id,patientId:other.id}},data:{status:'ENDED',endedAt:new Date()}});
+    const endedAssignment=await withTenantTransaction(runtime,context(doctor.id,other.id,practice.id),tx=>tx.$queryRawUnsafe<any[]>('SELECT public.is_doctor_assigned_to_patient($1,$2) AS allowed',doctor.id,other.id));
+    expect(endedAssignment[0].allowed).toBe(false);
+  });
+
+  test('clinic patient registration does not invent a diabetes type or diagnosis year', async () => {
+    const doctor=await user(true);
+    const practice=await owner.practice.create({data:{name:'Synthetic registration practice',slug:crypto.randomUUID(),registrationNumber:'SYNTHETIC'}});
+    await owner.practiceMembership.create({data:{practiceId:practice.id,userId:doctor.id,role:'DOCTOR'}});
+    const email=`unknown-clinical-history-${crypto.randomUUID()}@example.test`;
+    await runWithTenantContext({userId:doctor.id,role:'DOCTOR',practiceId:practice.id},()=>PracticeService.provisionClinicPatient({
+      clinicianId:doctor.id,
+      practiceId:practice.id,
+      email,
+      fullName:'Synthetic patient with unrecorded diagnosis',
+    }));
+    const patient=await owner.user.findUniqueOrThrow({where:{email},include:{profile:true}});
+    expect(patient.profile?.diabetesType).toBe('UNKNOWN');
+    expect(patient.profile?.diagnosisYear).toBeNull();
   });
 
   test('patient request grants no access until the matching target clinician accepts it',async()=>{
@@ -171,12 +209,23 @@ describe('verified appointment assignment boundary (real PostgreSQL and restrict
   });
 
   test('restricted HTTP: patient requests, target confirms, and practice peer finalization is denied',async()=>{
-    const {patient,doctor}=await pair(); const peer=await user(true);
+    const {patient,doctor}=await pair(); const peer=await user(true); const otherPatient=await user();
     const practice=await owner.practice.create({data:{name:'Synthetic HTTP',slug:crypto.randomUUID(),registrationNumber:'SYNTHETIC'}});
     await owner.practiceMembership.createMany({data:[doctor,peer].map(u=>({practiceId:practice.id,userId:u.id,role:'DOCTOR'}))});
-    const patientToken=await token(patient),doctorToken=await token(doctor),peerToken=await token(peer);
+    const patientToken=await token(patient),doctorToken=await token(doctor),peerToken=await token(peer),otherPatientToken=await token(otherPatient);
     const created=await request(httpApp).post('/api/coordination/appointments').set('Authorization',`Bearer ${patientToken}`).send({doctorId:doctor.id,scheduledAt:new Date(Date.now()+86_400_000).toISOString(),reason:'Synthetic HTTP request'});
     evidence.push({label:'HTTP patient request',status:created.status}); expect(created.status).toBe(201);
+    const doctorRequestNotification=await owner.careNotification.findFirst({where:{userId:doctor.id,patientId:patient.id,type:'APPOINTMENT_REQUEST',actorId:patient.id}});
+    expect(doctorRequestNotification).toBeTruthy();
+    expect(await owner.careNotification.findFirst({where:{userId:patient.id,patientId:patient.id,type:'APPOINTMENT_UPDATE',actorId:patient.id}})).toBeTruthy();
+    const doctorRequestNotificationId=doctorRequestNotification?.id;
+    const doctorInbox=await request(httpApp).get('/api/notifications').set('Authorization',`Bearer ${doctorToken}`);
+    expect(doctorInbox.status).toBe(200);
+    expect(doctorInbox.body.notifications.some((notification:any)=>notification.id===doctorRequestNotificationId)).toBe(true);
+    const patientInbox=await request(httpApp).get('/api/notifications').set('Authorization',`Bearer ${otherPatientToken}`);
+    expect(patientInbox.status).toBe(200);
+    expect(patientInbox.body.notifications.some((notification:any)=>notification.id===doctorRequestNotificationId)).toBe(false);
+    await sqlDenied('notification worker cross-patient insert',()=>withTenantTransaction(runtime,{userId:patient.id,patientId:patient.id,workerScope:'NOTIFICATION_WORKER'},tx=>tx.careNotification.create({data:{userId:doctor.id,patientId:otherPatient.id,actorId:patient.id,type:'APPOINTMENT_REQUEST',category:'APPOINTMENT',title:'Invalid cross-patient request',message:'Synthetic forbidden notification',metadata:JSON.stringify({appointmentId:created.body.appointment.id})}})));
     const accepted=await request(httpApp).patch(`/api/coordination/appointments/${created.body.appointment.id}/status`).set('Authorization',`Bearer ${doctorToken}`).send({status:'CONFIRMED'});
     evidence.push({label:'HTTP target accepts',status:accepted.status});expect(accepted.status).toBe(200);
     const manufactured=await request(httpApp).post('/api/coordination/appointments').set('Authorization',`Bearer ${peerToken}`).send({patientId:patient.id,scheduledAt:new Date(Date.now()+2*86_400_000).toISOString(),reason:'Synthetic denied request'});

@@ -3,27 +3,26 @@
  * Transforms AarogyaDamu clinical models into valid HL7 FHIR R4 (v4.0.1) resources.
  */
 
-import {
-  FhirPatient,
-  FhirPractitioner,
-  FhirRelatedPerson,
-  FhirObservation,
-  FhirCondition,
-  FhirCarePlan,
-  FhirGoal,
-  FhirTask,
-  FhirMedicationRequest,
-  FhirMedicationStatement,
-  FhirEncounter,
-  FhirDiagnosticReport,
-  FhirDocumentReference,
-  FhirConsent,
-  FhirCommunication,
-  FhirProvenance,
-  FhirAuditEvent,
-} from './types';
-import { resolveLoincCoding, toCanonicalUcum, LOINC_CODES } from '@aarogyadamu/contracts';
+import { LOINC_CODES, resolveLoincCoding, toCanonicalUcum } from '@aarogyadamu/contracts';
 import { env } from '../config/env';
+import {
+    FhirAuditEvent,
+    FhirCarePlan,
+    FhirCommunication,
+    FhirCondition,
+    FhirConsent,
+    FhirDiagnosticReport,
+    FhirDocumentReference,
+    FhirEncounter,
+    FhirGoal,
+    FhirMedicationRequest,
+    FhirMedicationStatement,
+    FhirObservation,
+    FhirPatient,
+    FhirPractitioner,
+    FhirRelatedPerson,
+    FhirTask
+} from './types';
 
 const FHIR_BASE_URL = process.env.FHIR_SERVER_URL || env.FHIR_SERVER_URL || 'https://app.example.com/api/fhir/r4';
 
@@ -364,8 +363,9 @@ export function mapToFhirObservation(obs: any): FhirObservation {
 /**
  * Creates Condition resource for Diabetes diagnosis
  */
-export function mapToFhirCondition(patientId: string, profile?: any): FhirCondition {
-  const diabetesType = profile?.diabetesType || 'TYPE_2_DIABETES';
+export function mapToFhirCondition(patientId: string, profile?: any): FhirCondition | null {
+  const diabetesType = profile?.diabetesType;
+  if (diabetesType !== 'TYPE_1_DIABETES' && diabetesType !== 'TYPE_2_DIABETES') return null;
   const isType1 = diabetesType === 'TYPE_1_DIABETES';
 
   return {
@@ -435,7 +435,14 @@ export function mapToFhirCarePlan(carePlan: any): FhirCarePlan {
       lastUpdated: (carePlan.updatedAt || new Date()).toISOString(),
       profile: ['http://hl7.org/fhir/StructureDefinition/CarePlan'],
     },
-    status: carePlan.status === 'ACTIVE' ? 'active' : carePlan.status === 'COMPLETED' ? 'completed' : 'draft',
+    status:
+      carePlan.status === 'ACTIVE'
+        ? 'active'
+        : carePlan.status === 'COMPLETED'
+          ? 'completed'
+          : carePlan.status === 'CANCELLED' || carePlan.status === 'ARCHIVED'
+            ? 'revoked'
+            : 'draft',
     intent: 'plan',
     category: [
       {
@@ -596,19 +603,27 @@ export function mapToFhirMedicationRequest(med: any): FhirMedicationRequest {
  * Maps MedicationAdherenceEvent or intake to FHIR MedicationStatement
  */
 export function mapToFhirMedicationStatement(event: any, patientId: string): FhirMedicationStatement {
+  const rawAction = event.action || event.status;
+  const medicationLabel =
+    event.medication?.medicineName ||
+    event.medication?.medicationName ||
+    event.medicineName ||
+    'Prescribed Diabetes Medication';
+  const effectiveTime = event.recordedAt || event.takenAt || event.createdAt || new Date();
+
   return {
     resourceType: 'MedicationStatement',
     id: event.id,
-    status: event.status === 'TAKEN' ? 'completed' : event.status === 'SKIPPED' ? 'not-taken' : 'active',
+    status: rawAction === 'TAKEN' ? 'completed' : rawAction === 'SKIPPED' || rawAction === 'MISSED' ? 'not-taken' : 'active',
     medicationCodeableConcept: {
-      text: event.medicineName || 'Prescribed Diabetes Medication',
+      text: medicationLabel,
     },
     subject: {
       reference: `Patient/${patientId}`,
       type: 'Patient',
     },
-    effectiveDateTime: (event.takenAt || event.createdAt || new Date()).toISOString(),
-    dateAsserted: (event.createdAt || new Date()).toISOString(),
+    effectiveDateTime: new Date(effectiveTime).toISOString(),
+    dateAsserted: new Date(event.createdAt || effectiveTime).toISOString(),
     note: event.notes ? [{ text: event.notes }] : undefined,
   };
 }
@@ -618,11 +633,15 @@ export function mapToFhirMedicationStatement(event: any, patientId: string): Fhi
  */
 export function mapToFhirEncounter(appt: any): FhirEncounter {
   const statusMap: Record<string, FhirEncounter['status']> = {
+    REQUESTED: 'planned',
     CONFIRMED: 'planned',
     SCHEDULED: 'planned',
+    RESCHEDULED: 'planned',
     IN_PROGRESS: 'in-progress',
     COMPLETED: 'finished',
     CANCELLED: 'cancelled',
+    DECLINED: 'cancelled',
+    NO_SHOW: 'cancelled',
   };
 
   return {
@@ -830,6 +849,13 @@ export function mapToFhirAuditEvent(log: any): FhirAuditEvent {
     : log.action?.startsWith('UPDATE') || log.action?.startsWith('AMEND') ? 'U'
     : log.action?.startsWith('DELETE') ? 'D' : 'E';
 
+  const outcomeCode =
+    log.outcome === 'FAILURE' || log.outcome === 'DENIED' || (log.status && log.status !== 'SUCCESS')
+      ? '4'
+      : '0';
+  const entityId = log.entityId || log.targetId;
+  const entityType = log.entityType || log.resourceType || 'Resource';
+
   return {
     resourceType: 'AuditEvent',
     id: log.id,
@@ -840,7 +866,7 @@ export function mapToFhirAuditEvent(log: any): FhirAuditEvent {
     },
     action: actionChar as any,
     recorded: (log.createdAt || new Date()).toISOString(),
-    outcome: log.status === 'SUCCESS' || !log.status ? '0' : '4',
+    outcome: outcomeCode,
     agent: [
       {
         who: log.userId ? {
@@ -855,10 +881,10 @@ export function mapToFhirAuditEvent(log: any): FhirAuditEvent {
         display: 'AarogyaDamu Security & Clinical Audit Subsystem',
       },
     },
-    entity: log.targetId ? [
+    entity: entityId ? [
       {
         what: {
-          reference: `${log.resourceType || 'Resource'}/${log.targetId}`,
+          reference: `${entityType}/${entityId}`,
         },
         description: log.action,
       },

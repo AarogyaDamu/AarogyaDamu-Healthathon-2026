@@ -4,31 +4,29 @@
  * Standard: https://hl7.org/fhir/R4/http.html
  */
 
-import { Router, Request, Response } from 'express';
+import { Request, Response, Router } from 'express';
 import { prisma } from '../db/prisma';
-import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
-import { resolvePatientContext, RequiredPermission } from '../permissions/evaluator';
+import { createPatientRecordBundle, createSearchsetBundle } from '../fhir/bundle';
 import {
-  mapToFhirPatient,
-  mapToFhirPractitioner,
-  mapToFhirRelatedPerson,
-  mapToFhirObservation,
-  mapToFhirCondition,
-  mapToFhirCarePlan,
-  mapToFhirGoal,
-  mapToFhirTask,
-  mapToFhirMedicationRequest,
-  mapToFhirMedicationStatement,
-  mapToFhirEncounter,
-  mapToFhirDiagnosticReport,
-  mapToFhirDocumentReference,
-  mapToFhirConsent,
-  mapToFhirCommunication,
-  mapToFhirAuditEvent,
+    mapToFhirAuditEvent,
+    mapToFhirCarePlan,
+    mapToFhirCondition,
+    mapToFhirConsent,
+    mapToFhirDiagnosticReport,
+    mapToFhirDocumentReference,
+    mapToFhirEncounter,
+    mapToFhirGoal,
+    mapToFhirMedicationRequest,
+    mapToFhirMedicationStatement,
+    mapToFhirObservation,
+    mapToFhirPatient,
+    mapToFhirPractitioner,
+    mapToFhirTask
 } from '../fhir/mapper';
-import { validateFhirResource, createOperationOutcome } from '../fhir/validator';
-import { createSearchsetBundle, createPatientRecordBundle } from '../fhir/bundle';
 import { FhirResourceBase } from '../fhir/types';
+import { createOperationOutcome, validateFhirResource } from '../fhir/validator';
+import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
+import { RequiredPermission, resolvePatientContext } from '../permissions/evaluator';
 
 export const fhirRouter = Router();
 
@@ -66,13 +64,13 @@ fhirRouter.get('/metadata', (_req: Request, res: Response) => {
     id: 'aarogyadamu-fhir-r4',
     version: '1.0.0',
     name: 'AarogyaDamuCapabilityStatement',
-    title: 'AarogyaDamu Diabetes Care Companion FHIR R4 Server',
+    title: 'Diabetes Care — Your Personal Diabetes Management Companion FHIR R4 Server',
     status: 'active',
     date: '2026-11-07',
-    publisher: 'AarogyaDamu Health-a-thon Initiative',
+    publisher: 'Diabetes Care Platform',
     kind: 'instance',
     software: {
-      name: 'AarogyaDamu Health Interoperability Engine',
+      name: 'Diabetes Care Health Interoperability Engine',
       version: '1.0.0',
     },
     fhirVersion: '4.0.1',
@@ -217,7 +215,8 @@ fhirRouter.get('/Patient/:id/\\$everything', requireAuth, async (req: Authentica
     bundleEntries.push(mapToFhirPatient(user));
 
     // 2. Condition
-    bundleEntries.push(mapToFhirCondition(patientId, user.profile));
+    const condition = mapToFhirCondition(patientId, user.profile);
+    if (condition) bundleEntries.push(condition);
 
     // 3. Observations
     (user.observations || []).forEach((obs) => {
@@ -356,7 +355,7 @@ fhirRouter.get('/Condition', requireAuth, async (req: AuthenticatedRequest, res:
     });
 
     const condition = mapToFhirCondition(patientId, profile);
-    return res.json(createSearchsetBundle([condition], 'Condition'));
+    return res.json(createSearchsetBundle(condition ? [condition] : [], 'Condition'));
   } catch (err: any) {
     const status = (err as any).status || 403;
     return sendFhirError(res, status, 'security', err.message);

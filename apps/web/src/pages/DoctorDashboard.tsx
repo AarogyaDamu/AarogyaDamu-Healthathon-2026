@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, useRef, type ChangeEvent } from 'reac
 import {
   apiFetch,
   ApiError,
+  provisionClinicPatient,
+  recordWebUsageEvent,
 } from '../api/client';
 import type {
   DoctorDashboardResponse,
@@ -266,6 +268,39 @@ export default function DoctorDashboard({ onNavigate }: Props) {
   const [messageCategory, setMessageCategory] = useState<'DOCTOR_RESPONSE' | 'FOLLOW_UP_INSTRUCTION' | 'GENERAL'>('DOCTOR_RESPONSE');
   const [chatLoading, setChatLoading] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
+
+  // Guided Clinic Patient Registration State
+  const [showRegisterPatientModal, setShowRegisterPatientModal] = useState(false);
+  const [regStep, setRegStep] = useState<1 | 2 | 3>(1);
+  const [regPatientName, setRegPatientName] = useState('');
+  const [regPatientEmail, setRegPatientEmail] = useState('');
+  const [regPatientPhone, setRegPatientPhone] = useState('');
+  const [regEmergencyName, setRegEmergencyName] = useState('');
+  const [regDateOfBirth, setRegDateOfBirth] = useState('');
+  const [regPreferredLanguage, setRegPreferredLanguage] = useState('en');
+  const [regDiabetesType, setRegDiabetesType] = useState('UNKNOWN');
+  const [regDiagnosisYear, setRegDiagnosisYear] = useState('');
+  const [regExistingConditions, setRegExistingConditions] = useState('');
+  const [regKnownAllergies, setRegKnownAllergies] = useState('');
+  const [regCurrentMedications, setRegCurrentMedications] = useState('');
+  const [regMedicalHistory, setRegMedicalHistory] = useState('');
+  const [regConsentAcknowledged, setRegConsentAcknowledged] = useState(false);
+  const [regSubmitting, setRegSubmitting] = useState(false);
+  const [regError, setRegError] = useState<string | null>(null);
+  const [regIssuedToken, setRegIssuedToken] = useState<{
+    patientId: string;
+    email: string;
+    token: string;
+    emailSent?: boolean;
+  } | null>(null);
+
+  const openRegisterPatientModal = () => {
+    setRegError(null);
+    setRegIssuedToken(null);
+    setRegStep(1);
+    setRegConsentAcknowledged(false);
+    setShowRegisterPatientModal(true);
+  };
 
   // Feed State
   const dashboardRequestIdRef = useRef(0);
@@ -980,7 +1015,16 @@ export default function DoctorDashboard({ onNavigate }: Props) {
               }`}
             >
               <Calendar className="h-3.5 w-3.5" />
-              <span>Appointments & Visits</span>
+              <span>Appointments &amp; Visits</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openRegisterPatientModal}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-teal-600 text-white hover:bg-teal-700 shadow-xs transition-all"
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              <span>Register New Patient</span>
             </button>
           </div>
         </div>
@@ -1042,6 +1086,16 @@ export default function DoctorDashboard({ onNavigate }: Props) {
           <div className="lg:col-span-4 xl:col-span-4 space-y-3">
             {/* Search & Filters */}
             <div className="bg-white p-4 rounded-xl border border-slate-200/80 space-y-3 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Assigned Roster</span>
+                <button
+                  type="button"
+                  onClick={openRegisterPatientModal}
+                  className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-teal-700 transition-colors"
+                >
+                  <PlusCircle className="h-3.5 w-3.5" /> Register New Patient
+                </button>
+              </div>
               <div className="relative">
                 <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
@@ -1116,7 +1170,7 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                     .toUpperCase() || 'PT';
 
                   const diabetesTypeLabel = !p.diabetesType || p.diabetesType === 'UNKNOWN'
-                    ? 'Type 2 Diabetes'
+                    ? 'Not recorded'
                     : p.diabetesType.replace(/_/g, ' ');
 
                   return (
@@ -1126,6 +1180,7 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                         setSelectedPatient(p);
                         setTargetMin(p.targetFastingMin || 80);
                         setTargetMax(p.targetFastingMax || 130);
+                        void recordWebUsageEvent({ surface: 'DOCTOR_PORTAL', eventType: 'PATIENT_RECORD_OPENED' });
                       }}
                       className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
                         isSelected
@@ -1207,7 +1262,7 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                     <div className="flex items-center gap-2.5">
                       <h2 className="text-xl font-bold text-slate-900">{formatPatientName(selectedPatient)}</h2>
                       <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200">
-                        {!selectedPatient.diabetesType || selectedPatient.diabetesType === 'UNKNOWN' ? 'Type 2 Diabetes' : selectedPatient.diabetesType.replace(/_/g, ' ')}
+                        {!selectedPatient.diabetesType || selectedPatient.diabetesType === 'UNKNOWN' ? 'Not recorded' : selectedPatient.diabetesType.replace(/_/g, ' ')}
                       </span>
                     </div>
                     <p className="text-xs text-slate-500 font-medium mt-1">
@@ -1710,19 +1765,48 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                       )}
                     </section>
 
-                    {/* Lab-Confirmed Glycemic Profile */}
-                    <div className="p-4 rounded-xl border border-teal-200 bg-teal-50/50 flex items-center justify-between">
-                      <div>
-                        <span className="text-[10px] font-bold text-teal-900 uppercase tracking-wider block">Verified Glycemic Lab Profile</span>
-                        <div className="flex items-baseline gap-2 mt-1">
-                          <span className="text-base font-bold text-slate-900">HbA1c 7.2%</span>
-                          <span className="text-xs text-slate-600 font-mono">• Fasting Glucose: 124 mg/dL</span>
+                    {/* Glycemic Profile Derived Strictly from Recorded Observations */}
+                    {(() => {
+                      const latestA1c = patientObservations.find((o) => o.type === 'HBA1C');
+                      const latestFasting =
+                        patientObservations.find((o) => o.type === 'BLOOD_GLUCOSE' && o.context === 'FASTING') ||
+                        patientObservations.find((o) => o.type === 'BLOOD_GLUCOSE');
+                      const hasRecordedMetrics = Boolean(latestA1c || latestFasting);
+                      return (
+                        <div className="p-4 rounded-xl border border-teal-200 bg-teal-50/50 flex items-center justify-between">
+                          <div>
+                            <span className="text-[10px] font-bold text-teal-900 uppercase tracking-wider block">
+                              Glycemic Lab Profile
+                            </span>
+                            {hasRecordedMetrics ? (
+                              <div className="flex items-baseline gap-2 mt-1">
+                                <span className="text-base font-bold text-slate-900">
+                                  {latestA1c ? `HbA1c ${latestA1c.numericValue}%` : 'HbA1c Pending'}
+                                </span>
+                                <span className="text-xs text-slate-600 font-mono">
+                                  • {latestFasting ? `Glucose: ${latestFasting.numericValue} ${latestFasting.unit || 'mg/dL'}` : 'No fasting glucose logged'}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="mt-1">
+                                <span className="text-xs font-medium text-slate-600">
+                                  No HbA1c or blood glucose observations recorded for this patient yet.
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                              latestA1c
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                : 'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {latestA1c ? 'Recorded' : hasRecordedMetrics ? 'Glucose Logged' : 'Pending Labs'}
+                          </span>
                         </div>
-                      </div>
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                        Lab Confirmed
-                      </span>
-                    </div>
+                      );
+                    })()}
 
                     {/* Lifestyle & Digital Health Twin Snapshot */}
                     <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3">
@@ -2136,7 +2220,7 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                     <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/70 text-xs text-amber-900 flex items-start gap-2">
                       <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
                       <div>
-                        <span className="font-semibold">Clinical Oversight & Autonomous Prescribing Prevention:</span> AarogyaDamu does not act as an autonomous prescriber. Only assigned clinicians can issue, modify, or discontinue prescriptions. All patient and caregiver self-reported medications remain tagged as <span className="font-bold underline">Patient Reported (Unreviewed)</span> until explicit clinician reconciliation.
+                        <span className="font-semibold">Clinical Oversight & Autonomous Prescribing Prevention:</span> Diabetes Care does not act as an autonomous prescriber. Only assigned clinicians can issue, modify, or discontinue prescriptions. All patient and caregiver self-reported medications remain tagged as <span className="font-bold underline">Patient Reported (Unreviewed)</span> until explicit clinician reconciliation.
                       </div>
                     </div>
 
@@ -2947,7 +3031,7 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                         </span>
                       </div>
                       <p className="text-emerald-900 text-[11px] leading-relaxed">
-                        This Digital Health Twin is a deterministic, rule-based aggregation of recorded vitals, medications, and lifestyle logs. AarogyaDamu does not predict future glucose trajectories, simulate clinical diagnoses, or act as an autonomous prescriber. Correlations between lifestyle habits and glucose do not establish clinical causation.
+                        This Digital Health Twin is a deterministic, rule-based aggregation of recorded vitals, medications, and lifestyle logs. Diabetes Care does not predict future glucose trajectories, simulate clinical diagnoses, or act as an autonomous prescriber. Correlations between lifestyle habits and glucose do not establish clinical causation.
                       </p>
                     </div>
 
@@ -3864,7 +3948,7 @@ export default function DoctorDashboard({ onNavigate }: Props) {
                         <span>Emergency Escalation Notice (Not 112 / 108 Substitute)</span>
                       </div>
                       <p className="text-[11px] leading-relaxed">
-                        AarogyaDamu Emergency SOS is an in-app care team alert system and is NOT a substitute for local emergency services. In life-threatening emergencies, patients and caregivers are instructed to immediately dial 112 or 108.
+                        Diabetes Care Emergency SOS is an in-app care team alert system and is NOT a substitute for local emergency services. In life-threatening emergencies, patients and caregivers are instructed to immediately dial 112 or 108.
                       </p>
                     </div>
 
@@ -4072,6 +4156,358 @@ export default function DoctorDashboard({ onNavigate }: Props) {
             }
           }}
         />
+      )}
+
+      {showRegisterPatientModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="w-full max-w-xl rounded-2xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4 my-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Register New Patient</h3>
+                <p className="text-xs text-slate-500">
+                  {regIssuedToken
+                    ? 'Patient record created and assigned to your roster.'
+                    : `Step ${regStep} of 3 — ${regStep === 1 ? 'Basic Details & Demographics' : regStep === 2 ? 'Medical History & Consent' : 'Review & Confirm'}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRegisterPatientModal(false)}
+                aria-label="Close Register New Patient modal"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {regError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {regError}
+              </div>
+            )}
+
+            {regIssuedToken ? (
+              <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
+                <p className="font-bold">Patient registered and assigned: {regIssuedToken.email}</p>
+                <p>
+                  {regIssuedToken.emailSent
+                    ? 'An activation notice was queued. You may also share this single-use token (expires in 24h):'
+                    : 'Automated email delivery is not enabled in this environment. Share this single-use activation token securely with the patient (expires in 24h):'}
+                </p>
+                <div className="rounded bg-white px-2.5 py-2 font-mono break-all select-all border border-emerald-200">
+                  {regIssuedToken.token}
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const targetId = regIssuedToken.patientId;
+                      setShowRegisterPatientModal(false);
+                      setMainView('PATIENTS');
+                      const updated = await apiFetch<DoctorDashboardResponse>(
+                        `/coordination/doctor/dashboard?search=${encodeURIComponent(search)}&risk=${riskFilter}&sort=${sortBy}`
+                      ).catch(() => null);
+                      if (updated) {
+                        setData(updated);
+                        const found = updated.patients.find((p) => p.patientId === targetId);
+                        if (found) setSelectedPatient(found);
+                      }
+                    }}
+                    className="flex-1 rounded-lg bg-teal-600 px-4 py-2 font-bold text-white hover:bg-teal-700"
+                  >
+                    Open Patient Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowRegisterPatientModal(false)}
+                    className="rounded-lg border border-emerald-300 bg-white px-4 py-2 font-semibold text-emerald-900 hover:bg-emerald-100"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setRegError(null);
+                  if (regStep === 1) {
+                    if (!regPatientName.trim() || !regPatientEmail.trim()) {
+                      setRegError('Full name and email address are required.');
+                      return;
+                    }
+                    setRegStep(2);
+                    return;
+                  }
+                  if (regStep === 2) {
+                    if (!regConsentAcknowledged) {
+                      setRegError('Please confirm patient consent and privacy acknowledgment before continuing.');
+                      return;
+                    }
+                    if (regDiagnosisYear.trim()) {
+                      const yr = Number(regDiagnosisYear.trim());
+                      if (!Number.isInteger(yr) || yr < 1900 || yr > 2100) {
+                        setRegError('Diagnosis year must be a valid 4-digit year (1900–2100) or left blank.');
+                        return;
+                      }
+                    }
+                    setRegStep(3);
+                    return;
+                  }
+
+                  setRegSubmitting(true);
+                  try {
+                    const parsedYear = regDiagnosisYear.trim() ? Number(regDiagnosisYear.trim()) : null;
+                    const res = await provisionClinicPatient({
+                      fullName: regPatientName.trim(),
+                      email: regPatientEmail.trim(),
+                      ...(regPatientPhone.trim() ? { phone: regPatientPhone.trim() } : {}),
+                      ...(regEmergencyName.trim() ? { emergencyContactName: regEmergencyName.trim() } : {}),
+                      ...(regDateOfBirth.trim() ? { dateOfBirth: regDateOfBirth.trim() } : {}),
+                      diabetesType: regDiabetesType || 'UNKNOWN',
+                      diagnosisYear: parsedYear,
+                      ...(regKnownAllergies.trim() ? { knownAllergies: regKnownAllergies.trim() } : {}),
+                      ...(regExistingConditions.trim() ? { existingConditions: regExistingConditions.trim() } : {}),
+                      ...(regCurrentMedications.trim() ? { currentMedications: regCurrentMedications.trim() } : {}),
+                      ...(regMedicalHistory.trim() ? { medicalHistory: regMedicalHistory.trim() } : {}),
+                      preferredLanguage: regPreferredLanguage || 'en',
+                      consentAcknowledged: regConsentAcknowledged,
+                    });
+                    setRegIssuedToken({
+                      patientId: res.patient.id,
+                      email: res.patient.email,
+                      token: res.activationToken,
+                      emailSent: res.emailSent,
+                    });
+                    setRegPatientName('');
+                    setRegPatientEmail('');
+                    setRegPatientPhone('');
+                    setRegEmergencyName('');
+                    setRegDateOfBirth('');
+                    setRegDiabetesType('UNKNOWN');
+                    setRegDiagnosisYear('');
+                    setRegExistingConditions('');
+                    setRegKnownAllergies('');
+                    setRegCurrentMedications('');
+                    setRegMedicalHistory('');
+                    setRegConsentAcknowledged(false);
+                    void fetchDashboard();
+                  } catch (err: any) {
+                    setRegError(err?.message || 'Unable to register patient');
+                  } finally {
+                    setRegSubmitting(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                {regStep === 1 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={regPatientName}
+                        onChange={(e) => setRegPatientName(e.target.value)}
+                        placeholder="Patient full legal name"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Email Address *</label>
+                      <input
+                        type="email"
+                        required
+                        value={regPatientEmail}
+                        onChange={(e) => setRegPatientEmail(e.target.value)}
+                        placeholder="patient@domain.com"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Phone / Contact (Optional)</label>
+                      <input
+                        type="text"
+                        value={regPatientPhone}
+                        onChange={(e) => setRegPatientPhone(e.target.value)}
+                        placeholder="+91..."
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Emergency Contact Name</label>
+                      <input
+                        type="text"
+                        value={regEmergencyName}
+                        onChange={(e) => setRegEmergencyName(e.target.value)}
+                        placeholder="Optional caregiver / next of kin"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Date of Birth (Optional)</label>
+                      <input
+                        type="date"
+                        value={regDateOfBirth}
+                        onChange={(e) => setRegDateOfBirth(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Preferred Language</label>
+                      <select
+                        value={regPreferredLanguage}
+                        onChange={(e) => setRegPreferredLanguage(e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      >
+                        <option value="en">English (en)</option>
+                        <option value="hi">Hindi (hi)</option>
+                        <option value="mr">Marathi (mr)</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {regStep === 2 && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Diabetes Diagnosis</label>
+                        <select
+                          value={regDiabetesType}
+                          onChange={(e) => setRegDiabetesType(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                        >
+                          <option value="UNKNOWN">UNKNOWN (Not yet established)</option>
+                          <option value="TYPE_2_DIABETES">Type 2 Diabetes</option>
+                          <option value="TYPE_1_DIABETES">Type 1 Diabetes</option>
+                          <option value="GESTATIONAL_DIABETES">Gestational Diabetes</option>
+                          <option value="PREDIABETES">Prediabetes</option>
+                          <option value="OTHER">Other</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Diagnosis Year (Leave blank if unknown)</label>
+                        <input
+                          type="number"
+                          min={1900}
+                          max={2100}
+                          value={regDiagnosisYear}
+                          onChange={(e) => setRegDiagnosisYear(e.target.value)}
+                          placeholder="NULL if unreported"
+                          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Existing Conditions (Only if reported)</label>
+                      <input
+                        type="text"
+                        value={regExistingConditions}
+                        onChange={(e) => setRegExistingConditions(e.target.value)}
+                        placeholder="e.g., Hypertension, Dyslipidemia (optional)"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Known Allergies (Optional)</label>
+                      <input
+                        type="text"
+                        value={regKnownAllergies}
+                        onChange={(e) => setRegKnownAllergies(e.target.value)}
+                        placeholder="e.g., Penicillin, Sulfa drugs (leave blank if none documented)"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Current Medications (Optional)</label>
+                      <input
+                        type="text"
+                        value={regCurrentMedications}
+                        onChange={(e) => setRegCurrentMedications(e.target.value)}
+                        placeholder="Only medications verified or reported by patient"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Relevant Medical History Notes (Optional)</label>
+                      <textarea
+                        rows={2}
+                        value={regMedicalHistory}
+                        onChange={(e) => setRegMedicalHistory(e.target.value)}
+                        placeholder="Relevant prior history, hospitalizations, or family history if supplied"
+                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                      />
+                    </div>
+                    <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={regConsentAcknowledged}
+                        onChange={(e) => setRegConsentAcknowledged(e.target.checked)}
+                        className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      />
+                      <span>
+                        <strong>Clinic Onboarding &amp; Privacy Notice Acknowledged *:</strong> Confirm the patient requested clinic onboarding and received the clinic privacy notice. Patient portal and caregiver consents are granted separately by the patient after single-use activation.
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {regStep === 3 && (
+                  <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+                    <div className="font-bold text-slate-900 mb-1">Review Registration Details</div>
+                    <div><span className="font-semibold">Name:</span> {regPatientName}</div>
+                    <div><span className="font-semibold">Email:</span> {regPatientEmail}</div>
+                    <div><span className="font-semibold">Phone:</span> {regPatientPhone.trim() || 'Not provided'}</div>
+                    <div><span className="font-semibold">Date of Birth:</span> {regDateOfBirth.trim() || 'Not provided'}</div>
+                    <div><span className="font-semibold">Diagnosis:</span> {regDiabetesType || 'UNKNOWN'}</div>
+                    <div><span className="font-semibold">Diagnosis Year:</span> {regDiagnosisYear.trim() || 'NULL (Not reported)'}</div>
+                    <div><span className="font-semibold">Existing Conditions:</span> {regExistingConditions.trim() || 'None reported'}</div>
+                    <div><span className="font-semibold">Allergies:</span> {regKnownAllergies.trim() || 'None documented'}</div>
+                    <div><span className="font-semibold">Current Medications:</span> {regCurrentMedications.trim() || 'None reported'}</div>
+                    <div><span className="font-semibold">Consent Acknowledged:</span> {regConsentAcknowledged ? 'Yes' : 'No'}</div>
+                  </div>
+                )}
+
+                <div className="flex justify-between gap-2 pt-2">
+                  <div>
+                    {regStep > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => { setRegError(null); setRegStep((s) => (s === 3 ? 2 : 1)); }}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Back
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowRegisterPatientModal(false)}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={regSubmitting}
+                      className="rounded-lg bg-teal-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-teal-700 disabled:opacity-50"
+                    >
+                      {regSubmitting
+                        ? 'Registering...'
+                        : regStep === 1
+                          ? 'Continue: Medical History'
+                          : regStep === 2
+                            ? 'Review Registration'
+                            : 'Confirm & Register New Patient'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

@@ -1,7 +1,7 @@
+import { Prisma, PrismaClient } from '@prisma/client';
+import type { RequestHandler } from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
-import type { RequestHandler } from 'express';
-import { Prisma, PrismaClient } from '@prisma/client';
 import { env } from '../config/env';
 
 function getRlsContextSecret(): string {
@@ -24,11 +24,14 @@ export const VALID_WORKER_SCOPES = [
   'SECURITY_RECORDER',
   'AUDIT_RECORDER',
   'SESSION_WORKER',
+  'LOGIN_WORKER',
   'REGISTRATION_WORKER',
   'INVITATION_WORKER',
   'DEMO_WORKER',
   'DEMO_WORKER_BULK_SEED',
   'STAGING_BOOTSTRAP_WORKER',
+  'ANALYTICS_WORKER',
+  'NOTIFICATION_WORKER',
 ] as const;
 
 export type ValidWorkerScope = typeof VALID_WORKER_SCOPES[number];
@@ -41,6 +44,8 @@ export interface TenantDatabaseContext {
   isSystemWorker?: boolean;
   workerScope?: ValidWorkerScope | string;
   auditEventId?: string;
+  /** Exact normalized account email for the narrowly scoped LOGIN_WORKER lookup. */
+  loginEmail?: string;
 }
 
 const globalForContext = global as unknown as { tenantContextStorage?: AsyncLocalStorage<TenantDatabaseContext> };
@@ -116,7 +121,7 @@ export async function setPostgresLocalContext(
   tx: Prisma.TransactionClient,
   ctx: TenantDatabaseContext
 ): Promise<void> {
-  for (const value of [ctx.userId, ctx.role, ctx.practiceId, ctx.patientId]) {
+  for (const value of [ctx.userId, ctx.role, ctx.practiceId, ctx.patientId, ctx.loginEmail]) {
     if (value !== undefined && (typeof value !== 'string' || /[|\r\n\0]/.test(value))) {
       throw new Error('Invalid database context claim format.');
     }
@@ -140,6 +145,9 @@ export async function setPostgresLocalContext(
     }
     workerVal = ctx.workerScope;
   }
+  if (ctx.loginEmail !== undefined && (workerVal !== 'LOGIN_WORKER' || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(ctx.loginEmail))) {
+    throw new Error('A normalized email claim is permitted only for LOGIN_WORKER context.');
+  }
 
   // Strict audit event claim validation: dedicated claim restricted strictly to AUDIT_RECORDER worker scope
   let auditEventVal = '';
@@ -154,7 +162,7 @@ export async function setPostgresLocalContext(
     auditEventVal = trimmed;
   }
 
-  const payload = `v2|${ctx.practiceId || ''}|${ctx.userId || ''}|${ctx.role || ''}|${ctx.patientId || ''}|${workerVal}|${now}|${exp}|${xid}|${pid}|${auditEventVal}`;
+  const payload = `v2|${ctx.practiceId || ''}|${ctx.userId || ''}|${ctx.role || ''}|${ctx.patientId || ''}|${workerVal}|${now}|${exp}|${xid}|${pid}|${auditEventVal}|${ctx.loginEmail || ''}`;
   const signature = crypto.createHmac('sha256', getRlsContextSecret()).update(payload).digest('hex');
 
   // Bind all transaction-local RLS GUCs in a single SQL round-trip while preserving

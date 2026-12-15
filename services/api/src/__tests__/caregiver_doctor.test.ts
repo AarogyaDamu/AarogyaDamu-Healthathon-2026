@@ -604,7 +604,7 @@ describe('Caregiver Connect & Doctor Command Center Suite (Phase 4)', () => {
 
     expect(notif).not.toBeNull();
     // Notification MUST use the generic preview wording
-    expect(notif!.message).toBe('Your doctor has recorded a clinical review note. Open AarogyaDamu to view details.');
+    expect(notif!.message).toBe('Your doctor has recorded a clinical review note. Open Diabetes Care to view details.');
     // Notification MUST NOT leak diagnosis, drug names, dosage, or raw text
     expect(notif!.message).not.toContain('neuropathy');
     expect(notif!.message).not.toContain('metformin');

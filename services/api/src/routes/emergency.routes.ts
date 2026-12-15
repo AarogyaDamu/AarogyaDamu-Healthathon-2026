@@ -18,7 +18,7 @@ emergencyRouter.use(requireAuth);
 emergencyRouter.use(requireFeature('P0_4_NOTIFICATIONS_SOS'));
 
 export const SOS_DISCLAIMER_NOTICE =
-  'AarogyaDamu Emergency SOS is an in-app care team alert system and is NOT a substitute for local emergency services. In a life-threatening crisis, call local emergency services (112 / 108 / 911) immediately.';
+  'Diabetes Care Emergency SOS is an in-app care team alert system and is NOT a substitute for local emergency services. In a life-threatening crisis, call local emergency services (112 / 108 / 911) immediately.';
 
 // 1. GET /api/emergency/contacts - List emergency contacts
 emergencyRouter.get('/contacts', async (req: Request, res: Response): Promise<void> => {

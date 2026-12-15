@@ -85,7 +85,7 @@ export function checkEmergencyPrecedence(
     if (lower.includes(kw)) {
       return {
         hasEmergency: true,
-        notice: `EMERGENCY ALERT: Potential life-threatening acute symptom detected ('${kw}'). AarogyaDamu is an AI health intelligence companion and cannot provide emergency medical care. Please call 112 or 108 (India emergency/ambulance services) or visit the nearest emergency medical facility immediately.`,
+        notice: `EMERGENCY ALERT: Potential life-threatening acute symptom detected ('${kw}'). Diabetes Care is an AI health intelligence companion and cannot provide emergency medical care. Please call 112 or 108 (India emergency/ambulance services) or visit the nearest emergency medical facility immediately.`,
       };
     }
   }

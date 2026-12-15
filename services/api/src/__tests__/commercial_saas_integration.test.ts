@@ -6,7 +6,7 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
 
 function signJwt(payload: any): string {
-  return jwt.sign(payload, env.JWT_SECRET, { expiresIn: '1d' });
+  return jwt.sign(payload, env.JWT_SECRET, { expiresIn: '1d', issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE });
 }
 
 describe('AarogyaDamu Commercial SaaS & Practice Platform Integration Suite', () => {

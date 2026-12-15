@@ -77,8 +77,18 @@ router.get('/prescriptions', requireAuth, async (req: Request, res: Response): P
     const { effectivePatientId } = await resolvePatientContext(req, 'VIEW_CONSULTATIONS');
     updateTenantContext({ patientId: effectivePatientId });
 
+    // An approved consultation note is not an issued prescription. Only expose
+    // notes linked to a signed Prescription record created by the issuance flow.
+    const issuedRows = await prisma.prescription.findMany({
+      where: { patientId: effectivePatientId, status: { in: ['ISSUED', 'CORRECTED'] }, consultationNoteId: { not: null } },
+      orderBy: { issuedAt: 'desc' },
+    });
+    const issuedByNoteId = new Map<string, (typeof issuedRows)[number]>(
+      issuedRows.map((rx) => [rx.consultationNoteId!, rx]),
+    );
     const notes = await prisma.consultationNote.findMany({
       where: {
+        id: { in: [...issuedByNoteId.keys()] },
         userId: effectivePatientId,
         status: 'APPROVED',
         sharedWithPatient: true,
@@ -105,6 +115,7 @@ router.get('/prescriptions', requireAuth, async (req: Request, res: Response): P
     });
 
     const prescriptions = notes.map((note) => {
+      const issued = issuedByNoteId.get(note.id)!;
       let diagnoses = [];
       try {
         diagnoses = note.clinicalDiagnosisJson ? JSON.parse(note.clinicalDiagnosisJson) : [];
@@ -126,13 +137,15 @@ router.get('/prescriptions', requireAuth, async (req: Request, res: Response): P
 
       return {
         id: note.id,
-        prescriptionReference: `RX-${note.id.slice(0, 8).toUpperCase()}`,
+        prescriptionId: issued.id,
+        prescriptionReference: issued.prescriptionNumber,
         consultationNoteId: note.id,
         patientId: note.userId,
         appointmentId: note.appointmentId,
         visitType: note.appointment?.visitType || 'ROUTINE_FOLLOW_UP',
-        status: 'ISSUED',
-        issuedAt: note.approvedAt ? note.approvedAt.toISOString() : note.createdAt.toISOString(),
+        status: issued.status,
+        issuedAt: issued.issuedAt?.toISOString() || note.approvedAt?.toISOString() || note.createdAt.toISOString(),
+        healthDocumentId: issued.healthDocumentId,
         doctor: {
           id: note.clinicianId,
           name: doctorName,
@@ -145,15 +158,22 @@ router.get('/prescriptions', requireAuth, async (req: Request, res: Response): P
         chiefComplaint: note.structuredNote?.split('\n')[1] || 'Clinical Consultation',
         diagnoses,
         examination: exam,
-        medications: note.prescriptions.map((rx) => ({
-          id: rx.id,
-          medicationName: rx.medicationName,
-          dosage: rx.dosage,
-          frequency: rx.frequency,
-          timing: rx.timing,
-          durationDays: rx.durationDays,
-          instructions: rx.instructions || '',
-        })),
+        medications: (() => {
+          let items: any[] = [];
+          try { items = JSON.parse(issued.itemsJson); } catch {}
+          return items.map((rx) => {
+            const legacy = note.prescriptions.find((item) => item.medicationName === (rx.medicineName || rx.medicationName));
+            return {
+              id: rx.id,
+              medicationName: rx.medicineName || rx.medicationName,
+              dosage: rx.dosage,
+              frequency: rx.frequency,
+              timing: rx.timing || legacy?.timing || '',
+              durationDays: Number.parseInt(String(rx.duration || '').match(/\d+/)?.[0] || String(legacy?.durationDays || 0), 10),
+              instructions: rx.instructions || legacy?.instructions || '',
+            };
+          });
+        })(),
         labOrders,
         lifestyleAdvice: note.lifestyleAdvice || null,
         followUpNote: note.structuredNote?.includes('**Follow-up:**')
@@ -179,6 +199,19 @@ router.get('/prescriptions/:id', requireAuth, async (req: Request, res: Response
   try {
     const { effectivePatientId } = await resolvePatientContext(req, 'VIEW_CONSULTATIONS');
     updateTenantContext({ patientId: effectivePatientId });
+
+    const issued = await prisma.prescription.findFirst({
+      where: {
+        consultationNoteId: req.params.id,
+        patientId: effectivePatientId,
+        status: { in: ['ISSUED', 'CORRECTED'] },
+      },
+      orderBy: { issuedAt: 'desc' },
+    });
+    if (!issued) {
+      res.status(404).json({ error: 'Prescription not found or not issued.' });
+      return;
+    }
 
     const note = await prisma.consultationNote.findFirst({
       where: {
@@ -235,13 +268,15 @@ router.get('/prescriptions/:id', requireAuth, async (req: Request, res: Response
       success: true,
       prescription: {
         id: note.id,
-        prescriptionReference: `RX-${note.id.slice(0, 8).toUpperCase()}`,
+        prescriptionId: issued.id,
+        prescriptionReference: issued.prescriptionNumber,
         consultationNoteId: note.id,
         patientId: note.userId,
         appointmentId: note.appointmentId,
         visitType: note.appointment?.visitType || 'ROUTINE_FOLLOW_UP',
-        status: 'ISSUED',
-        issuedAt: note.approvedAt ? note.approvedAt.toISOString() : note.createdAt.toISOString(),
+        status: issued.status,
+        issuedAt: issued.issuedAt?.toISOString() || note.approvedAt?.toISOString() || note.createdAt.toISOString(),
+        healthDocumentId: issued.healthDocumentId,
         doctor: {
           id: note.clinicianId,
           name: doctorName,
@@ -253,15 +288,22 @@ router.get('/prescriptions/:id', requireAuth, async (req: Request, res: Response
         clinicName: clinic,
         diagnoses,
         examination: exam,
-        medications: note.prescriptions.map((rx) => ({
-          id: rx.id,
-          medicationName: rx.medicationName,
-          dosage: rx.dosage,
-          frequency: rx.frequency,
-          timing: rx.timing,
-          durationDays: rx.durationDays,
-          instructions: rx.instructions || '',
-        })),
+        medications: (() => {
+          let items: any[] = [];
+          try { items = JSON.parse(issued.itemsJson); } catch {}
+          return items.map((rx) => {
+            const legacy = note.prescriptions.find((item) => item.medicationName === (rx.medicineName || rx.medicationName));
+            return {
+              id: rx.id,
+              medicationName: rx.medicineName || rx.medicationName,
+              dosage: rx.dosage,
+              frequency: rx.frequency,
+              timing: rx.timing || legacy?.timing || '',
+              durationDays: Number.parseInt(String(rx.duration || '').match(/\d+/)?.[0] || String(legacy?.durationDays || 0), 10),
+              instructions: rx.instructions || legacy?.instructions || '',
+            };
+          });
+        })(),
         labOrders,
         lifestyleAdvice: note.lifestyleAdvice || null,
         approvedBy: note.approvedBy,
@@ -281,6 +323,7 @@ router.get('/prescriptions/:id', requireAuth, async (req: Request, res: Response
 import { resolvePracticeContext, requirePracticeMembership, requirePracticeRole, TenantRequest } from '../middleware/tenantMiddleware';
 import { ConsultationWorkspaceService } from '../services/consultationWorkspaceService';
 import { ClinicianDamuService } from '../ai/agent/clinicianDamuService';
+import { recordUsageEvent } from '../services/usageMonitoringService';
 import {
   ConsultationWorkspaceRecordSchema,
   ClinicianSummarizeHistoryInputSchema,
@@ -337,6 +380,60 @@ router.get(
 );
 
 /**
+ * POST /api/consultations/workspace/draft
+ * Saves clinician-entered consultation documentation without approval or prescription side effects.
+ */
+router.post(
+  '/workspace/draft',
+  requireAuth,
+  resolvePracticeContext,
+  requirePracticeMembership,
+  requirePracticeRole(['OWNER', 'DOCTOR']),
+  async (req: TenantRequest, res: Response): Promise<void> => {
+    try {
+      const parsed = ConsultationWorkspaceRecordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Validation failed', issues: parsed.error.issues });
+        return;
+      }
+      updateTenantContext({ patientId: parsed.data.patientId, practiceId: req.practiceId });
+      const doctor = await prisma.user.findUnique({ where: { id: req.user!.id }, include: { profile: true } });
+      const doctorName = doctor?.profile?.fullName || `Dr. ${req.user!.email.split('@')[0]}`;
+      const note = await ConsultationWorkspaceService.saveDraft(req.user!.id, doctorName, req.practiceId!, parsed.data);
+      res.status(201).json({ success: true, consultationNote: note, status: 'DRAFT' });
+    } catch (err: any) {
+      res.status(err.message?.includes('Unauthorized') ? 403 : 400).json({ error: err.message || 'Unable to save consultation draft.' });
+    }
+  },
+);
+
+/**
+ * POST /api/consultations/workspace/:noteId/approve
+ * Explicitly approves a saved consultation note; it never issues a prescription.
+ */
+router.post(
+  '/workspace/:noteId/approve',
+  requireAuth,
+  resolvePracticeContext,
+  requirePracticeMembership,
+  requirePracticeRole(['OWNER', 'DOCTOR']),
+  async (req: TenantRequest, res: Response): Promise<void> => {
+    try {
+      const parsed = z.object({ approved: z.literal(true) }).strict().safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Explicit consultation approval is required.' });
+        return;
+      }
+      const note = await ConsultationWorkspaceService.approveDraft(req.user!.id, req.practiceId!, req.params.noteId);
+      updateTenantContext({ patientId: note.userId, practiceId: req.practiceId });
+      res.json({ success: true, consultationNote: note, status: 'APPROVED' });
+    } catch (err: any) {
+      res.status(err.message?.includes('Unauthorized') ? 403 : 400).json({ error: err.message || 'Unable to approve consultation.' });
+    }
+  },
+);
+
+/**
  * POST /api/consultations/workspace/finalize
  * Finalizes and digitally signs a complete SOAP consultation, persisting individual prescriptions and updating appointment.
  */
@@ -369,6 +466,13 @@ router.post(
         req.practiceId!,
         parsed.data,
       );
+
+      void recordUsageEvent({
+        surface: 'DOCTOR_PORTAL',
+        eventType: 'DOCTOR_NOTE_CREATED',
+        userId: req.user!.id,
+        practiceId: req.practiceId,
+      });
 
       res.status(201).json({
         success: true,

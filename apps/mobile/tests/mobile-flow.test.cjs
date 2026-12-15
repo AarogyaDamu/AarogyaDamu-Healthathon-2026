@@ -132,7 +132,7 @@ test('mobile includes P0.2 Medication Vault with adherence tracking and review s
   assert.match(medApi, /updateMedicationStatus/);
 
   // Non-prescribing safety guardrail
-  assert.match(medications, /AarogyaDamu is a personal health companion, not a prescriber/);
+  assert.match(medications, /Diabetes Care is a personal health companion, not a prescriber/);
 });
 
 test('health vault reports medication endpoint failures separately and supports retry', () => {
@@ -291,4 +291,22 @@ test('mobile P0.6 Damu Voice Companion enforces zero-retention, informed consent
   assert.match(damu, /Audio\.Recording\.createAsync/);
   assert.match(damu, /Speech\.speak/);
   assert.match(damu, /Speech\.stop/);
+});
+
+test('mobile PWA web shell and EAS internal APK release configuration are properly set', () => {
+  const buildWebScript = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build-web.cjs'), 'utf8');
+  const manifestRaw = fs.readFileSync(path.join(__dirname, '..', 'public', 'manifest.json'), 'utf8');
+  const manifest = JSON.parse(manifestRaw);
+  const easConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'eas.json'), 'utf8'));
+  const gradleProps = fs.readFileSync(path.join(__dirname, '..', 'android', 'gradle.properties'), 'utf8');
+
+  assert.match(buildWebScript, /rel="manifest"/);
+  assert.match(buildWebScript, /apple-mobile-web-app-capable/);
+  assert.match(buildWebScript, /apple-touch-icon/);
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(easConfig.build.preview.distribution, 'internal');
+  assert.equal(easConfig.build.preview.android.buildType, 'apk');
+  assert.match(easConfig.build.preview.env.EXPO_PUBLIC_API_URL, /^https:\/\//);
+  assert.match(gradleProps, /reactNativeArchitectures=arm64-v8a,armeabi-v7a/);
 });

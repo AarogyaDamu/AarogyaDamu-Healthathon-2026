@@ -157,9 +157,9 @@ export async function resolvePatientContext(
   const hasPermission =
     grantedPermissions.includes(permission) ||
     // Task completion equivalence
-    (permission === 'COMPLETE_TASKS_ON_BEHALF' && (grantedPermissions.includes('COMPLETE_TASKS_ON_BEHALF') || grantedPermissions.includes('MANAGE_TASKS'))) ||
+    (permission === 'COMPLETE_TASKS_ON_BEHALF' && (grantedPermissions.includes('COMPLETE_TASKS_ON_BEHALF') || grantedPermissions.includes('COMPLETE_TASKS') || grantedPermissions.includes('MANAGE_TASKS'))) ||
     // Task view equivalence
-    (permission === 'VIEW_TASKS' && (grantedPermissions.includes('VIEW_TASKS') || grantedPermissions.includes('COMPLETE_TASKS_ON_BEHALF') || grantedPermissions.includes('MANAGE_TASKS'))) ||
+    (permission === 'VIEW_TASKS' && (grantedPermissions.includes('VIEW_TASKS') || grantedPermissions.includes('COMPLETE_TASKS_ON_BEHALF') || grantedPermissions.includes('COMPLETE_TASKS') || grantedPermissions.includes('MANAGE_TASKS'))) ||
     // Health summary / observation equivalence
     ((permission === 'VIEW_HEALTH_SUMMARY' || permission === 'VIEW_OBSERVATIONS') &&
       (grantedPermissions.includes('VIEW_HEALTH_SUMMARY') || grantedPermissions.includes('VIEW_OBSERVATIONS') || grantedPermissions.includes('MANAGE_OBSERVATIONS'))) ||

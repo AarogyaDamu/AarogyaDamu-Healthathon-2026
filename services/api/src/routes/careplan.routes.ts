@@ -42,7 +42,7 @@ export const CarePlanActivitySchema = z.object({
 export const CreateCarePlanSchema = z.object({
   patientId: z.string().uuid(),
   title: z.string().trim().min(2).max(200),
-  diagnosis: z.string().trim().max(200).default('Type 2 Diabetes Mellitus'),
+  diagnosis: z.string().trim().max(200).default('Not recorded'),
   summary: z.string().trim().max(3000).optional().nullable(),
   doctorInstructions: z.string().trim().max(4000).optional().nullable(),
   reviewDate: z.string().datetime().optional().nullable(),
@@ -416,7 +416,7 @@ router.post('/', requireClinician, async (req: Request, res: Response) => {
           patientId: input.patientId,
           doctorId: actor.id,
           title: input.title,
-          diagnosis: input.diagnosis || 'Type 2 Diabetes Mellitus',
+          diagnosis: input.diagnosis || 'Not recorded',
           summary: input.summary || null,
           doctorInstructions: input.doctorInstructions || null,
           reviewDate: input.reviewDate ? new Date(input.reviewDate) : null,

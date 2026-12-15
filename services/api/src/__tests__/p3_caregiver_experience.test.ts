@@ -1,7 +1,6 @@
+import bcrypt from 'bcryptjs';
 import request from 'supertest';
 import { app, prisma } from '../server';
-import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
 
 describe('Phase 3: Dedicated Caregiver Experience & Permission-Governed Access Suite', () => {
   let patientA: { id: string; email: string; token: string; fullName: string };
@@ -551,6 +550,17 @@ describe('Phase 3: Dedicated Caregiver Experience & Permission-Governed Access S
 
       expect(dashRes.status).toBe(403);
       expect(dashRes.body.error).toMatch(/No active caregiver consent/i);
+
+      const notificationRes = await request(app)
+        .get('/api/notifications')
+        .set('Authorization', `Bearer ${caregiverFull.token}`)
+        .set('x-target-patient-id', patientA.id);
+      expect(notificationRes.status).toBe(403);
+
+      const taskRes = await request(app)
+        .get(`/api/caregivers/patients/${patientA.id}/tasks`)
+        .set('Authorization', `Bearer ${caregiverFull.token}`);
+      expect(taskRes.status).toBe(403);
     });
   });
 

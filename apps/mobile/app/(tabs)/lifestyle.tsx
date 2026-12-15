@@ -504,7 +504,7 @@ export default function LifestyleScreen() {
               </View>
               <Text style={styles.twinGovernanceDesc}>
                 A rule-based aggregation of your recorded vitals, medications, and lifestyle
-                habits. AarogyaDamu does not predict future values, simulate diagnoses, or
+                habits. Diabetes Care does not predict future values, simulate diagnoses, or
                 autonomously modify medical treatments. Status: PENDING_CLINICIAN_APPROVAL.
               </Text>
             </View>

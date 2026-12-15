@@ -13,7 +13,8 @@
       "distribution": "internal",
       "environment": "preview",
       "env": {
-        "EXPO_PUBLIC_APP_ENV": "staging"
+        "EXPO_PUBLIC_APP_ENV": "staging",
+        "EXPO_PUBLIC_API_URL": "https://aarogyadamu-api.onrender.com/api"
       }
     },
     "preview": {
@@ -22,7 +23,19 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_APP_ENV": "staging"
+        "EXPO_PUBLIC_APP_ENV": "staging",
+        "EXPO_PUBLIC_API_URL": "https://aarogyadamu-api.onrender.com/api"
+      }
+    },
+    "local-pilot": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_APP_ENV": "development",
+        "EXPO_PUBLIC_API_URL": "http://127.0.0.1:4000/api",
+        "EXPO_PUBLIC_LOCAL_PILOT": "true"
       }
     },
     "production": {

@@ -233,27 +233,8 @@ describe('Phase 4: Appointment Booking & Visit Management Suite', () => {
   // 3. Patient Booking & Double-Booking Conflict Prevention
   // -------------------------------------------------------------------------
   describe('3. Patient Booking & Conflict Elimination', () => {
-    it('Patient books appointment with clinic, visit type, reason, and 18-question responses', async () => {
-      const intakeResponse = {
-        primary_concern: 'Recent fasting blood sugar elevated above 140 mg/dL',
-        diabetes_type: 'TYPE_2',
-        diagnosis_duration: '3_TO_5_YEARS',
-        recent_hba1c: 7.6,
-        fasting_glucose_typical: 142,
-        hypoglycemia_episodes: 'ONE_TO_TWO',
-        dietary_pattern: 'MODERATE_CARB',
-        physical_activity: 'LIGHT_WALK',
-        medication_adherence: 'EXCELLENT',
-        insulin_usage: 'NO_INSULIN',
-        monitoring_frequency: 'TWICE_WEEKLY',
-        alcohol_tobacco: 'NONE',
-        neuropathy_symptoms: 'MILD_TINGLING',
-        vision_changes: 'NO_CHANGES',
-        cardiovascular_symptoms: 'NONE',
-        kidney_status: 'NORMAL_LAST_CHECK',
-        stress_sleep_quality: 'MODERATE_STRESS',
-        consultation_goal: 'Optimize oral medication regimen',
-      };
+    it('Patient books an appointment with an accurately marked partial intake', async () => {
+      const intakeResponse = { known_diabetes: 'NO' };
 
       const bookingRes = await request(app)
         .post('/api/coordination/appointments')
@@ -274,7 +255,8 @@ describe('Phase 4: Appointment Booking & Visit Management Suite', () => {
       expect(bookingRes.body.appointment.status).toBe('REQUESTED');
       expect(bookingRes.body.appointment.clinicName).toBe('Apollo Sugar Clinic, Pune West');
       expect(bookingRes.body.appointment.questionnaireResponse).toBeDefined();
-      expect(bookingRes.body.appointment.questionnaireResponse.recent_hba1c).toBe(7.6);
+      expect(bookingRes.body.appointment.questionnaireResponse.known_diabetes).toBe('NO');
+      expect(bookingRes.body.appointment.questionnaireResponse._intake.status).toBe('partially_completed');
 
       testAppointmentId = bookingRes.body.appointment.id;
 

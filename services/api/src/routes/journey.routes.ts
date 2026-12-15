@@ -1,11 +1,10 @@
-import { Router, Request, Response } from 'express';
-import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
-import { logAuditEvent } from '../audit/auditLogger';
-import { HealthInsightService } from '../services/healthInsightService';
+import { Request, Response, Router } from 'express';
+import { prisma } from '../db/prisma';
 import { updateTenantContext } from '../db/tenantContext';
+import { AuthenticatedRequest, requireAuth } from '../middleware/auth';
+import { HealthInsightService } from '../services/healthInsightService';
 
 const router = Router();
-import { prisma } from '../db/prisma';
 
 router.use(requireAuth);
 
@@ -143,8 +142,8 @@ router.get('/timeline', async (req: Request, res: Response): Promise<void> => {
       recordType: 'PatientProfile',
       recordId: profile?.id ?? null,
       details: {
-        diabetesType: profile?.diabetesType || 'TYPE_2',
-        diagnosisYear: profile?.diagnosisYear || 2021,
+        diabetesType: profile?.diabetesType || 'UNKNOWN',
+        diagnosisYear: profile?.diagnosisYear ?? null,
         targetFasting: `${profile?.targetFastingMin ?? 80}-${profile?.targetFastingMax ?? 130} mg/dL`,
         targetPostMeal: `< ${profile?.targetPostMealMax ?? 180} mg/dL`,
       },
@@ -819,7 +818,7 @@ router.get('/history', async (req: Request, res: Response): Promise<void> => {
         id: `plan-${p.id}`,
         eventType: 'CARE_PLAN',
         title: `Care Plan v${p.version}: ${p.title}`,
-        summary: `Status: ${p.status} • Diagnosis: ${p.diagnosis || 'Type 2 Diabetes Mellitus'}`,
+        summary: `Status: ${p.status} • Diagnosis: ${p.diagnosis || 'Not recorded'}`,
         timestamp: (p.approvedAt || p.createdAt).toISOString(),
         metadata: { version: p.version, status: p.status },
       });

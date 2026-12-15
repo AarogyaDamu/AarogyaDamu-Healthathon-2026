@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, Platform } from 'react-native';
 import { DamuSceneMode } from './damuScene';
 import { DamuAvatarFallback } from './DamuAvatarFallback';
+import { THREE_BUNDLE } from './threeBundle';
 
 export interface DamuAvatarProps {
   mode?: DamuSceneMode;
@@ -24,7 +25,7 @@ const DAMU_HTML = `
     #damu-host { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; touch-action: none; }
     canvas { display: block; }
   </style>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>${THREE_BUNDLE}</script>
 </head>
 <body>
   <div id="damu-host"></div>
@@ -247,8 +248,8 @@ const DAMU_HTML = `
       }
 
       function resize() {
-        var width = Math.max(host.clientWidth || window.innerWidth, 1);
-        var height = Math.max(host.clientHeight || window.innerHeight, 1);
+        var width = Math.max(host.clientWidth || host.offsetWidth || window.innerWidth, 2);
+        var height = Math.max(host.clientHeight || host.offsetHeight || window.innerHeight, 2);
         var halfHeight = 1.68;
         var halfWidth = halfHeight * width / height;
         camera.left = -halfWidth;
@@ -269,6 +270,8 @@ const DAMU_HTML = `
         draw();
       }
       syncLoop();
+      // Deferred resize: fires after WebView has laid out at correct size
+      requestAnimationFrame(function() { requestAnimationFrame(resize); });
 
       // Listen for postMessage from React Native
       window.addEventListener('message', function(event) {
@@ -279,6 +282,8 @@ const DAMU_HTML = `
           } else if (data.type === 'SET_PAUSED') {
             paused = data.paused;
             syncLoop();
+          } else if (data.type === 'RESIZE') {
+            resize();
           } else if (data.type === 'WAVE') {
             waveStarted = elapsed;
           }
@@ -303,6 +308,7 @@ export const DamuAvatar: React.FC<DamuAvatarProps> = ({
 }) => {
   const webViewRef = useRef<any>(null);
   const [hasError, setHasError] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
 
   // On Expo Web the platform-specific file splitter should route to DamuAvatar.web.tsx,
   // but if this native file is ever evaluated in a web context, bail out immediately
@@ -326,6 +332,15 @@ export const DamuAvatar: React.FC<DamuAvatarProps> = ({
       onError?.();
     }
   }, [WebView, onError]);
+
+  useEffect(() => {
+    if (sceneReady || hasError || !WebView) return;
+    const timer = setTimeout(() => {
+      setHasError(true);
+      onError?.();
+    }, 10000);
+    return () => clearTimeout(timer);
+  }, [sceneReady, hasError, WebView, onError]);
 
   // Sync mode changes to WebView
   useEffect(() => {
@@ -362,6 +377,11 @@ export const DamuAvatar: React.FC<DamuAvatarProps> = ({
     <View
       testID={testID}
       style={[styles.container, { width: size, height: size }]}
+      onLayout={() => {
+        if (webViewRef.current && !hasError) {
+          webViewRef.current.postMessage(JSON.stringify({ type: 'RESIZE' }));
+        }
+      }}
       accessibilityRole="image"
       accessibilityLabel={`Damu interactive 3D companion in ${mode} state`}
     >
@@ -369,14 +389,13 @@ export const DamuAvatar: React.FC<DamuAvatarProps> = ({
         ref={webViewRef}
         originWhitelist={['*']}
         source={{ html: DAMU_HTML }}
-        style={styles.webview}
+        style={[styles.webview, !sceneReady && styles.hiddenScene]}
         scrollEnabled={false}
         bounces={false}
         overScrollMode="never"
-        scalesPageToFit={Platform.OS === 'android'}
+        scalesPageToFit={false}
         javaScriptEnabled={true}
         domStorageEnabled={true}
-        transparent={true}
         onError={() => {
           setHasError(true);
           onError?.();
@@ -387,10 +406,17 @@ export const DamuAvatar: React.FC<DamuAvatarProps> = ({
             if (data.type === 'ERROR') {
               setHasError(true);
               onError?.();
+            } else if (data.type === 'MOUNTED') {
+              setSceneReady(true);
             }
           } catch {}
         }}
       />
+      {!sceneReady && (
+        <View pointerEvents="none" style={styles.fallbackLayer}>
+          <DamuAvatarFallback mode={mode} size={size} testID={`${testID}-fallback`} />
+        </View>
+      )}
     </View>
   );
 };
@@ -405,5 +431,11 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
     backgroundColor: 'transparent',
+  },
+  hiddenScene: { opacity: 0 },
+  fallbackLayer: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

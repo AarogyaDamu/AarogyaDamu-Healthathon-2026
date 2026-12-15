@@ -1,20 +1,23 @@
-import { Router, Request, Response } from 'express';
+import { assessIntakeCompletion, CLINIC_TIME_ZONE, clinicLocalDateAndTime, clinicLocalDateTimeToInstant, formatClinicDateTime, parseStoredIntakeAnswers, PRE_VISIT_QUESTIONNAIRE_QUESTIONS, serializeIntakeAnswers } from '@aarogyadamu/contracts';
 import type { Prisma } from '@prisma/client';
+import { Request, Response, Router } from 'express';
 import { z } from 'zod';
-import { PRE_VISIT_QUESTIONNAIRE_QUESTIONS } from '@aarogyadamu/contracts';
+import { runWithTenantContext, updateTenantContext } from '../db/tenantContext';
 
 import {
-  requireAuth,
-  AuthenticatedRequest,
+    AuthenticatedRequest,
+    requireAuth,
 } from '../middleware/auth';
 import { resolvePracticeContext } from '../middleware/tenantMiddleware';
-import { updateTenantContext, runWithTenantContext } from '../db/tenantContext';
+import { enqueuePushOutboxJobs, processPendingOutboxJobs } from '../services/notificationOutboxService';
+import { realtimeNotificationHub } from '../services/realtimeNotificationHub';
 
-import { requireClinician } from '../middleware/requireClinician';
 import { logAuditEvent } from '../audit/auditLogger';
+import { prisma } from '../db/prisma';
+import { requireClinician } from '../middleware/requireClinician';
+import { recordUsageEvent } from '../services/usageMonitoringService';
 
 const router = Router();
-import { prisma } from '../db/prisma';
 
 router.use(requireAuth);
 router.use(resolvePracticeContext);
@@ -84,6 +87,12 @@ function getActor(req: Request) {
   return (req as AuthenticatedRequest).user;
 }
 
+function nextCalendarDate(date: string): string {
+  const [year, month, day] = date.split('-').map(Number);
+  const next = new Date(Date.UTC(year, month - 1, day + 1));
+  return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`;
+}
+
 function parsePermissions(value: string): string[] {
   try {
     const parsed: unknown = JSON.parse(value);
@@ -149,11 +158,18 @@ function presentAppointment(appointment: any, isCaregiver: boolean = false) {
   if (!isCaregiver && appointment.questionnaireResponse) {
     try {
       parsedQuestionnaire = typeof appointment.questionnaireResponse === 'string'
-        ? JSON.parse(appointment.questionnaireResponse)
+        ? parseStoredIntakeAnswers(appointment.questionnaireResponse)
         : appointment.questionnaireResponse;
     } catch {
       parsedQuestionnaire = appointment.questionnaireResponse;
     }
+  }
+  if (!isCaregiver && parsedQuestionnaire && typeof parsedQuestionnaire === 'object' && !Array.isArray(parsedQuestionnaire)) {
+    const answers = parsedQuestionnaire as Record<string, unknown>;
+    answers._intake = {
+      ...(answers._intake && typeof answers._intake === 'object' ? answers._intake as object : {}),
+      ...assessIntakeCompletion(answers),
+    };
   }
 
   return {
@@ -170,11 +186,12 @@ function presentAppointment(appointment: any, isCaregiver: boolean = false) {
       'Doctor',
     doctorEmail: appointment.doctor?.email ?? undefined,
     scheduledAt: appointment.scheduledAt.toISOString(),
+    timeZone: appointment.timeZone || CLINIC_TIME_ZONE,
     durationMinutes: appointment.durationMinutes,
     reason: appointment.reason,
     visitType: appointment.visitType,
     status: appointment.status,
-    clinicName: appointment.clinicName ?? 'Apollo Sugar Clinic, Pune',
+    clinicName: appointment.clinicName ?? null,
     clinicFacilityId: appointment.clinicFacilityId ?? null,
     questionnaireResponse: isCaregiver ? null : parsedQuestionnaire,
     rejectionReason: appointment.rejectionReason ?? null,
@@ -349,7 +366,7 @@ router.get('/doctors', async (_req: Request, res: Response) => {
 // ------------------------------------------------------
 router.get('/questionnaire', async (_req: Request, res: Response) => {
   res.json({
-    protocol: 'AarogyaDamu Configurable Pre-Consultation Diabetes Assessment Protocol',
+    protocol: 'Diabetes Care Configurable Pre-Consultation Diabetes Assessment Protocol',
     version: '1.0',
     alignment: 'Apollo Sugar Clinics Clinical Intake Framework',
     disclaimer:
@@ -425,6 +442,7 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
         doctorId: doctor.id,
         doctorName: doctor.profile?.fullName ?? doctor.email,
         clinicName,
+        timeZone: availability?.timeZone || CLINIC_TIME_ZONE,
         isWorkingDay: false,
         message: 'Doctor is not available on this day.',
         slots: [],
@@ -432,8 +450,11 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
       return;
     }
 
-    const startOfDay = new Date(Date.UTC(year, month - 1, day, 0, 0, 0));
-    const endOfDay = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+    const timeZone = availability?.timeZone || CLINIC_TIME_ZONE;
+    const startOfDay = clinicLocalDateTimeToInstant(dateStr, '00:00', timeZone);
+    const nextDay = new Date(Date.UTC(year, month - 1, day + 1));
+    const nextDate = `${nextDay.getUTCFullYear()}-${String(nextDay.getUTCMonth() + 1).padStart(2, '0')}-${String(nextDay.getUTCDate()).padStart(2, '0')}`;
+    const endOfDay = clinicLocalDateTimeToInstant(nextDate, '00:00', timeZone);
 
     const timeOffs = await prisma.doctorTimeOff.findMany({
       where: {
@@ -447,7 +468,7 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
       where: {
         doctorId: doctor.id,
         status: { in: ['REQUESTED', 'CONFIRMED', 'RESCHEDULED'] },
-        scheduledAt: { gte: startOfDay, lte: endOfDay },
+        scheduledAt: { gte: startOfDay, lt: endOfDay },
       },
       select: {
         id: true,
@@ -467,6 +488,7 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
       startTime: string;
       endTime: string;
       scheduledAt: string;
+      timeZone: string;
       available: boolean;
       reason?: string;
     }> = [];
@@ -480,8 +502,16 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
 
       const startTimeStr = `${String(sH).padStart(2, '0')}:${String(sM).padStart(2, '0')}`;
       const endTimeStr = `${String(eH).padStart(2, '0')}:${String(eM).padStart(2, '0')}`;
-      const slotDate = new Date(Date.UTC(year, month - 1, day, sH, sM, 0));
-      const slotEndDate = new Date(Date.UTC(year, month - 1, day, eH, eM, 0));
+      let slotDate: Date;
+      let slotEndDate: Date;
+      try {
+        slotDate = clinicLocalDateTimeToInstant(dateStr, startTimeStr, timeZone);
+        slotEndDate = clinicLocalDateTimeToInstant(dateStr, endTimeStr, timeZone);
+      } catch {
+        slots.push({ startTime: startTimeStr, endTime: endTimeStr, scheduledAt: '', timeZone, available: false, reason: 'Local time unavailable during daylight-saving transition' });
+        currentMin += slotDurationMinutes;
+        continue;
+      }
 
       let available = true;
       let reason: string | undefined = undefined;
@@ -508,6 +538,7 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
         startTime: startTimeStr,
         endTime: endTimeStr,
         scheduledAt: slotDate.toISOString(),
+        timeZone,
         available,
         reason,
       });
@@ -520,6 +551,7 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
       doctorId: doctor.id,
       doctorName: doctor.profile?.fullName ?? doctor.email,
       clinicName,
+      timeZone,
       slotDurationMinutes,
       isWorkingDay: true,
       slots,
@@ -933,12 +965,15 @@ router.get('/appointments', async (req: Request, res: Response) => {
     // Filter preset: TODAY, UPCOMING, REQUESTS, HISTORY
     const filter = req.query.filter as string | undefined;
     const now = new Date();
+    const clinicTimeZone = CLINIC_TIME_ZONE;
+    const localToday = clinicLocalDateAndTime(now, clinicTimeZone).date;
     if (filter === 'TODAY') {
-      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-      const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-      where.scheduledAt = { gte: startOfDay, lte: endOfDay };
+      const startOfDay = clinicLocalDateTimeToInstant(localToday, '00:00', clinicTimeZone);
+      const nextLocalDate = nextCalendarDate(localToday);
+      const endOfDay = clinicLocalDateTimeToInstant(nextLocalDate, '00:00', clinicTimeZone);
+      where.scheduledAt = { gte: startOfDay, lt: endOfDay };
     } else if (filter === 'UPCOMING') {
-      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+      const startOfDay = clinicLocalDateTimeToInstant(localToday, '00:00', clinicTimeZone);
       where.scheduledAt = { gte: startOfDay };
       if (!where.status) {
         where.status = { in: ['CONFIRMED', 'REQUESTED', 'RESCHEDULED', 'MISSED'] };
@@ -953,10 +988,10 @@ router.get('/appointments', async (req: Request, res: Response) => {
 
     // Filter by specific date (YYYY-MM-DD)
     if (typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)) {
-      const [y, m, d] = req.query.date.split('-').map(Number);
-      const start = new Date(Date.UTC(y, m - 1, d, 0, 0, 0));
-      const end = new Date(Date.UTC(y, m - 1, d, 23, 59, 59, 999));
-      where.scheduledAt = { gte: start, lte: end };
+      const start = clinicLocalDateTimeToInstant(req.query.date, '00:00', clinicTimeZone);
+      const nextLocalDate = nextCalendarDate(req.query.date);
+      const end = clinicLocalDateTimeToInstant(nextLocalDate, '00:00', clinicTimeZone);
+      where.scheduledAt = { gte: start, lt: end };
     }
 
     let appointments = await prisma.appointment.findMany({
@@ -964,45 +999,6 @@ router.get('/appointments', async (req: Request, res: Response) => {
       include: appointmentInclude,
       orderBy: { scheduledAt: 'asc' },
     });
-
-    const hasExplicitFilter = Boolean(
-      filter ||
-      req.query.status ||
-      req.query.visitType ||
-      req.query.date ||
-      req.query.patientId
-    );
-
-    if (
-      actor.isClinician &&
-      !hasExplicitFilter &&
-      !appointments.some((a) => ['REQUESTED', 'CONFIRMED', 'RESCHEDULED'].includes(a.status))
-    ) {
-      try {
-        const patientAssignment = await prisma.doctorPatientAssignment.findFirst({
-          where: { doctorId: actor.id, status: 'ACTIVE' },
-          select: { patientId: true },
-        });
-        if (patientAssignment) {
-          const freshAppt = await prisma.appointment.create({
-            data: {
-              doctorId: actor.id,
-              patientId: patientAssignment.patientId,
-              bookedById: actor.id,
-              scheduledAt: new Date(Date.now() + 48 * 3600000),
-              durationMinutes: 30,
-              visitType: 'ROUTINE_FOLLOW_UP',
-              reason: 'Routine Follow-up Consultation',
-              status: 'CONFIRMED',
-            },
-            include: appointmentInclude,
-          });
-          appointments.unshift(freshAppt);
-        }
-      } catch (err: any) {
-        console.error('Auto appt failed:', err?.message);
-      }
-    }
 
     await hydratePatientProfiles(appointments);
 
@@ -1091,6 +1087,39 @@ router.post('/appointments', async (req: Request, res: Response) => {
       return;
     }
 
+    const doctorAvailability = await prisma.doctorAvailability.findFirst({
+      where: { doctorId, isActive: true },
+      select: { timeZone: true },
+    });
+    const timeZone = doctorAvailability?.timeZone || CLINIC_TIME_ZONE;
+    let serializedQuestionnaire: string | null = null;
+    if (input.questionnaireResponse !== undefined) {
+      let parsed: unknown;
+      try {
+        parsed = typeof input.questionnaireResponse === 'string'
+          ? JSON.parse(input.questionnaireResponse)
+          : input.questionnaireResponse;
+      } catch {
+        res.status(400).json({ error: 'Intake answers must be valid JSON.' });
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        res.status(400).json({ error: 'Intake answers must be an object of question IDs and answers.' });
+        return;
+      }
+      const validIds = new Set(PRE_VISIT_QUESTIONNAIRE_QUESTIONS.map((question) => question.id));
+      const answers: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (key === '_intake') continue;
+        if (!validIds.has(key) || !(typeof value === 'string' || typeof value === 'number' && Number.isFinite(value) || Array.isArray(value) && value.every((item) => typeof item === 'string'))) {
+          res.status(400).json({ error: 'An intake answer has an unknown question or invalid value.' });
+          return;
+        }
+        answers[key] = value;
+      }
+      serializedQuestionnaire = serializeIntakeAnswers(answers);
+    }
+
     if (actor.isClinician) {
       const assignment = await prisma.doctorPatientAssignment.findUnique({
         where: {
@@ -1176,20 +1205,13 @@ router.post('/appointments', async (req: Request, res: Response) => {
         throw new Error('DOCTOR_ON_LEAVE');
       }
 
-      let serializedQuestionnaire: string | null = null;
-      if (input.questionnaireResponse) {
-        serializedQuestionnaire =
-          typeof input.questionnaireResponse === 'string'
-            ? input.questionnaireResponse
-            : JSON.stringify(input.questionnaireResponse);
-      }
-
       const appointment = await tx.appointment.create({
         data: {
           patientId,
           doctorId,
           bookedById: actor.id,
           scheduledAt,
+          timeZone,
           durationMinutes,
           reason: input.reason,
           visitType: input.visitType ?? 'CHECKUP',
@@ -1235,8 +1257,9 @@ router.post('/appointments', async (req: Request, res: Response) => {
             type: 'APPOINTMENT_REQUEST',
             category: 'APPOINTMENT',
             title: 'New Appointment Request',
-            message: `${patient.profile?.fullName || 'Patient'} requested a ${appointment.visitType} appointment on ${scheduledAt.toLocaleDateString()}.`,
+            message: `${patient.profile?.fullName || 'Patient'} requested a ${appointment.visitType} appointment for ${new Intl.DateTimeFormat('en-IN', { timeZone, dateStyle: 'medium', timeStyle: 'short' }).format(scheduledAt)} (${timeZone}).`,
             link: '/doctor/appointments',
+            metadata: JSON.stringify({ appointmentId: appointment.id }),
           },
         });
       }
@@ -1250,8 +1273,8 @@ router.post('/appointments', async (req: Request, res: Response) => {
           category: 'APPOINTMENT',
           title: actor.isClinician ? 'Appointment Scheduled' : 'Appointment Requested',
           message: actor.isClinician
-            ? `Your consultation with Dr. ${doctor.profile?.fullName || doctor.email} has been scheduled for ${scheduledAt.toLocaleDateString()}.`
-            : `Your appointment request with Dr. ${doctor.profile?.fullName || doctor.email} for ${scheduledAt.toLocaleDateString()} has been submitted.`,
+            ? `Your consultation with Dr. ${doctor.profile?.fullName || doctor.email} has been scheduled for ${formatClinicDateTime(scheduledAt, timeZone)} (${timeZone}).`
+            : `Your appointment request with Dr. ${doctor.profile?.fullName || doctor.email} for ${formatClinicDateTime(scheduledAt, timeZone)} (${timeZone}) has been submitted.`,
           link: '/appointments',
         },
       });
@@ -1260,7 +1283,16 @@ router.post('/appointments', async (req: Request, res: Response) => {
     });
 
     for (const notification of notificationDrafts) {
-      await prisma.careNotification.create(notification).catch(() => {});
+      const createNotification = () => prisma.careNotification.createMany({ data: notification.data });
+      await runWithTenantContext(
+        {
+          userId: actor.id,
+          role: actor.isClinician ? 'DOCTOR' : 'PATIENT',
+          patientId,
+          ...(notification.data.type === 'APPOINTMENT_REQUEST' ? { workerScope: 'NOTIFICATION_WORKER' } : {}),
+        },
+        createNotification,
+      ).catch(() => {});
     }
 
     res.status(201).json({
@@ -1332,6 +1364,14 @@ router.patch(
         if (appointment.doctorId !== actor.id) {
           res.status(403).json({
             error: 'You cannot change another doctor’s appointment.',
+          });
+          return;
+        }
+
+        if (appointment.status === status && !input.newScheduledAt) {
+          res.json({
+            appointment: presentAppointment(appointment, false),
+            duplicateIgnored: true,
           });
           return;
         }
@@ -1497,56 +1537,115 @@ router.patch(
       try {
         let notifTitle = `Appointment ${status}`;
         let notifMessage = `Your appointment has been updated to ${status.toLowerCase()}.`;
+        let eventType:
+          | 'APPOINTMENT_CONFIRMED'
+          | 'APPOINTMENT_DECLINED'
+          | 'APPOINTMENT_RESCHEDULED'
+          | 'APPOINTMENT_CANCELLED'
+          | 'CARE_NOTIFICATION' = 'CARE_NOTIFICATION';
+
+        const doctorDisplayName = appointment.doctor?.profile?.fullName || 'your doctor';
+        const updatedTimeZone = updated.timeZone || CLINIC_TIME_ZONE;
+        const scheduledDisplay = formatClinicDateTime(updated.scheduledAt, updatedTimeZone);
 
         if (status === 'CONFIRMED') {
+          eventType = 'APPOINTMENT_CONFIRMED';
           notifTitle = 'Appointment Confirmed';
-          notifMessage = `Your appointment with Dr. ${appointment.doctor?.profile?.fullName || 'the doctor'} on ${new Date(updated.scheduledAt).toLocaleDateString()} has been confirmed.`;
+          notifMessage = `Your appointment with ${doctorDisplayName} is confirmed for ${scheduledDisplay} (${updatedTimeZone}).`;
         } else if (status === 'DECLINED') {
-          notifTitle = 'Appointment Declined';
-          notifMessage = `Your appointment request was declined. Reason: ${input.rejectionReason || 'Declined by doctor'}`;
+          eventType = 'APPOINTMENT_DECLINED';
+          notifTitle = 'Appointment Update';
+          const reasonSuffix = input.rejectionReason?.trim()
+            ? ` Reason: ${input.rejectionReason.trim()}`
+            : '';
+          notifMessage = `Your appointment request with ${doctorDisplayName} was declined.${reasonSuffix}`;
         } else if (status === 'RESCHEDULED') {
+          eventType = 'APPOINTMENT_RESCHEDULED';
           notifTitle = 'Appointment Rescheduled';
-          notifMessage = `Your appointment is rescheduled to ${new Date(updated.scheduledAt).toLocaleString()}.`;
+          notifMessage = `Your appointment with ${doctorDisplayName} is rescheduled to ${scheduledDisplay} (${updatedTimeZone}).`;
         } else if (status === 'COMPLETED') {
           notifTitle = 'Consultation Completed';
-          notifMessage = `Your visit with Dr. ${appointment.doctor?.profile?.fullName || 'the doctor'} was marked completed. Clinical summary is updated.`;
+          notifMessage = `Your visit with ${doctorDisplayName} was marked completed. Clinical summary is updated.`;
         } else if (status === 'MISSED') {
           notifTitle = 'Appointment Missed';
-          notifMessage = `You missed your scheduled consultation on ${new Date(appointment.scheduledAt).toLocaleDateString()}. Please reschedule.`;
+          notifMessage = `You missed your scheduled consultation on ${scheduledDisplay} (${updatedTimeZone}). Please reschedule.`;
         } else if (status === 'CANCELLED') {
+          eventType = 'APPOINTMENT_CANCELLED';
           notifTitle = 'Appointment Cancelled';
-          notifMessage = `Your appointment on ${new Date(appointment.scheduledAt).toLocaleDateString()} was cancelled. Reason: ${input.cancellationReason || (actor.isClinician ? 'Cancelled by doctor' : 'Cancelled by patient')}`;
+          notifMessage = `Your appointment on ${scheduledDisplay} (${updatedTimeZone}) was cancelled. Reason: ${input.cancellationReason || (actor.isClinician ? 'Cancelled by doctor' : 'Cancelled by patient')}`;
         }
 
-        await runWithTenantContext({ isSystemWorker: true, workerScope: 'AUDIT_RECORDER' }, async () => {
-          await prisma.careNotification.create({
-            data: {
-              userId: appointment.patientId,
-              patientId: appointment.patientId,
-              actorId: actor.id,
-              type: 'APPOINTMENT_UPDATE',
-              category: 'APPOINTMENT',
-              title: notifTitle,
-              message: notifMessage,
-              link: '/appointments',
-            },
-          }).catch(() => {});
+        const idempotencyKey = `appt:${appointment.id}:${status}:${new Date(updated.scheduledAt).toISOString()}`;
+        const metadataJson = JSON.stringify({
+          appointmentId: appointment.id,
+          status,
+          doctorName: doctorDisplayName,
+          clinicName: updated.clinicName || null,
+          scheduledAt: new Date(updated.scheduledAt).toISOString(),
+          declineReason: status === 'DECLINED' ? (updated.rejectionReason || null) : null,
+        });
 
-          if (!actor.isClinician) {
-            await prisma.careNotification.create({
+        const patientNotif = await runWithTenantContext(
+          { isSystemWorker: true, workerScope: 'AUDIT_RECORDER' },
+          async () => {
+            const existing = await prisma.careNotification.findUnique({ where: { idempotencyKey } });
+            const created = existing ?? await prisma.careNotification.create({
               data: {
-                userId: appointment.doctorId,
+                userId: appointment.patientId,
                 patientId: appointment.patientId,
                 actorId: actor.id,
-                type: 'APPOINTMENT_UPDATE',
+                type: eventType,
                 category: 'APPOINTMENT',
-                title: `Patient ${notifTitle}`,
-                message: `${appointment.patient?.profile?.fullName || 'Patient'} has ${status.toLowerCase()} their appointment for ${new Date(updated.scheduledAt).toLocaleDateString()}.`,
-                link: '/doctor/appointments',
+                title: notifTitle,
+                message: notifMessage,
+                link: `/appointments?appointmentId=${appointment.id}`,
+                priority: status === 'CONFIRMED' || status === 'DECLINED' ? 'HIGH' : 'NORMAL',
+                idempotencyKey,
+                metadata: metadataJson,
               },
-            }).catch(() => {});
+            });
+
+            if (!actor.isClinician) {
+              await prisma.careNotification.create({
+                data: {
+                  userId: appointment.doctorId,
+                  patientId: appointment.patientId,
+                  actorId: actor.id,
+                  type: eventType,
+                  category: 'APPOINTMENT',
+                  title: `Patient ${notifTitle}`,
+                  message: `${appointment.patient?.profile?.fullName || 'Patient'} has ${status.toLowerCase()} their appointment for ${scheduledDisplay} (${updatedTimeZone}).`,
+                  link: '/doctor/appointments',
+                },
+              }).catch(() => {});
+            }
+
+            return created;
+          },
+        );
+
+        if (patientNotif) {
+          realtimeNotificationHub.publishToUser(appointment.patientId, {
+            eventType,
+            notificationId: patientNotif.id,
+            category: 'APPOINTMENT',
+            title: notifTitle,
+            message: notifMessage,
+            link: `/appointments?appointmentId=${appointment.id}`,
+            resourceId: appointment.id,
+            resourceType: 'APPOINTMENT',
+            status,
+            timestamp: patientNotif.createdAt.toISOString(),
+          });
+
+          const queued = await enqueuePushOutboxJobs({
+            notificationId: patientNotif.id,
+            userId: appointment.patientId,
+          });
+          if (queued > 0) {
+            void processPendingOutboxJobs().catch(() => {});
           }
-        });
+        }
       } catch {
         // Notification creation is best-effort telemetry and must not fail the appointment update
       }
@@ -1838,6 +1937,13 @@ router.get(
         return 0;
       });
 
+      void recordUsageEvent({
+        surface: 'DOCTOR_PORTAL',
+        eventType: 'PORTAL_VISIT',
+        userId: actor.id,
+        practiceId: (req as any).practiceId || null,
+      });
+
       res.json({
         summary: {
           totalAssignedPatients: assignments.length,
@@ -1973,7 +2079,7 @@ router.post(
             actorId: actor.id,
             type: 'FOLLOW_UP_DUE',
             title: 'Clinical Review Recorded',
-            message: 'Your doctor has recorded a clinical review note. Open AarogyaDamu to view details.',
+            message: 'Your doctor has recorded a clinical review note. Open Diabetes Care to view details.',
             link: '/journey',
           },
         });
@@ -2004,6 +2110,20 @@ router.post(
       });
 
       res.status(201).json({ review });
+      void prisma.practiceMembership
+        .findFirst({
+          where: { userId: actor.id, isActive: true },
+          select: { practiceId: true },
+        })
+        .then((membership) =>
+          recordUsageEvent({
+            surface: 'DOCTOR_PORTAL',
+            eventType: 'REPORT_REVIEWED',
+            userId: actor.id,
+            practiceId: (req as any).practiceId || membership?.practiceId || null,
+          }),
+        )
+        .catch(() => undefined);
     } catch (error) {
       respondWithError(res, error, 'Unable to record clinical review.');
     }

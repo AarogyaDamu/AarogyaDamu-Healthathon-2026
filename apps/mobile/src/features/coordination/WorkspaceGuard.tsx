@@ -103,7 +103,7 @@ export default function WorkspaceGuard({ role, children }: Props) {
               style={{
                 paddingVertical: 12,
                 paddingHorizontal: 28,
-                backgroundColor: '#EA580C',
+                backgroundColor: '#004D4D',
                 borderRadius: 12,
                 marginBottom: 12,
               }}
@@ -115,7 +115,7 @@ export default function WorkspaceGuard({ role, children }: Props) {
           </>
         ) : (
           <>
-            <ActivityIndicator size="large" color="#EA580C" />
+            <ActivityIndicator size="large" color="#004D4D" />
             <Text style={{ marginTop: 12, color: '#64748B' }}>
               Preparing your workspace…
             </Text>

@@ -82,29 +82,6 @@ router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> 
       };
     });
 
-    if (tasks.length > 0 && !tasks.some((t) => t.status === 'PENDING')) {
-      const freshTask = await prisma.careTask.create({
-        data: {
-          userId: effectivePatientId,
-          title: 'Daily Evening Glucose Check',
-          category: 'HEALTH_LOGGING',
-          instructions: 'Measure blood glucose 2 hours after dinner.',
-          priority: 'HIGH',
-          status: 'PENDING',
-          dueAt: new Date(Date.now() + 12 * 3600000),
-        },
-      });
-      tasks.unshift({
-        ...freshTask,
-        dueAt: freshTask.dueAt.toISOString(),
-        completedAt: null,
-        createdAt: freshTask.createdAt.toISOString(),
-        isCompleted: false,
-        assigningDoctorName: 'Assigned Clinician',
-        completedByName: null,
-      });
-    }
-
     res.json({ tasks });
   } catch (err: any) {
     res.status(getAuthErrorStatus(err)).json({ error: err.message });
@@ -396,6 +373,8 @@ router.post('/:id/complete', requireAuth, async (req: Request, res: Response): P
       const grantedPermissions: string[] = JSON.parse(consent.permissions || '[]');
       const canComplete =
         grantedPermissions.includes('COMPLETE_TASKS_ON_BEHALF') ||
+        // Older local-pilot consents used COMPLETE_TASKS for this same scoped action.
+        grantedPermissions.includes('COMPLETE_TASKS') ||
         grantedPermissions.includes('MANAGE_TASKS');
 
       if (!canComplete) {

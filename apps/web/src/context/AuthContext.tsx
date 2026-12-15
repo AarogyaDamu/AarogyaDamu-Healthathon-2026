@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   apiFetch,
+  ApiError,
   clearAuthToken,
   getStoredToken,
   setActiveTargetPatientId,
@@ -81,6 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let storedToken = getStoredToken();
     if (!storedToken) {
       if (!hasExistingSession()) {
+        setSessionNotice(null);
         setToken(null);
         setUser(null);
         setProfile(null);
@@ -91,6 +93,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         storedToken = await refreshAccessToken();
       } catch (err) {
         console.warn('Silent refresh network check failed:', err);
+        setSessionNotice('Unable to verify your session right now. Check your connection and try again.');
         setLoading(false);
         return;
       }
@@ -118,10 +121,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAccessDenied(false);
     } catch (error) {
       console.error('Unable to verify doctor session:', error);
-      clearSessionData();
-      setToken(null);
-      setUser(null);
-      setProfile(null);
+      if (error instanceof ApiError && error.status === 401) {
+        clearSessionData();
+        setToken(null);
+        setUser(null);
+        setProfile(null);
+      } else {
+        setSessionNotice(error instanceof ApiError && error.status === 403
+          ? 'The server denied access to this session. Contact your administrator if this persists.'
+          : 'Unable to verify your session right now. Check your connection and try again.');
+      }
     } finally {
       setLoading(false);
     }

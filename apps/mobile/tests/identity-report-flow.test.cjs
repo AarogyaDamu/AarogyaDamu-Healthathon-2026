@@ -36,8 +36,14 @@ test('mobile patient screens do not fall back to fake demo names, clinicians, or
 
 test('mobile Health Vault surfaces report errors, shows Pending doctor review, and handles scrubbed binary files', () => {
   const health = mobileFile(path.join('app', '(tabs)', 'health.tsx'));
+  const client = mobileFile(path.join('src', 'api', 'client.ts'));
 
   assert.match(health, /Pending doctor review/);
   assert.match(health, /reportsError/);
   assert.match(health, /selectedReportForReview\?\.hasOriginalFile === false/);
+  assert.match(health, /\/prescriptions\/\$\{encodeURIComponent\(prescriptionId\)\}\/pdf/);
+  assert.match(health, /Prescription PDF/);
+  assert.match(client, /responseType\?: 'json' \| 'blob'/);
+  assert.match(client, /responseType === 'blob'.*response\.blob\(\)/s);
 });
+

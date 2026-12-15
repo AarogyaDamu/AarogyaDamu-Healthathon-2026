@@ -367,3 +367,4 @@ test('Doctor & Patient CGM screens use aligned APIs, remove fabricated defaults,
   assert.match(patientCgmSrc, /connectionStatus === 'CONNECTED'/);
   assert.match(patientCgmSrc, /setMessage\(\{\s*type:\s*'error'/);
 });
+

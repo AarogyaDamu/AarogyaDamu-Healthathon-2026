@@ -17,7 +17,10 @@ import {
 } from 'lucide-react';
 import {
   getConsultationTemplates,
-  finalizeConsultationWorkspace,
+  saveConsultationDraft,
+  approveConsultationDraft,
+  createPrescriptionDraft,
+  issuePrescriptionDraft,
   getCopilotPatientSummary,
   getCopilotSoapDraft,
   getCopilotTrendComparison,
@@ -66,80 +69,42 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
   const [reportViewMode, setReportViewMode] = useState<'SHEET' | 'SOURCE'>('SHEET');
 
   // -------------------------------------------------------------
-  // SOAP Fields (Right Column) State
+  // SOAP Fields (Right Column) State — initialized blank for authentic patient charting
+  // Clinicians may optionally apply a template or Copilot draft explicitly.
   // -------------------------------------------------------------
-  const [chiefComplaint, setChiefComplaint] = useState(
-    'Quarterly diabetes follow-up and glycemic review.'
-  );
-  const [historyOfPresentIllness, setHistoryOfPresentIllness] = useState(
-    'Patient reports adherence to prescribed medications. No symptomatic hypoglycemic episodes over past 60 days. Occasional mild post-prandial fatigue noted.'
-  );
+  const [chiefComplaint, setChiefComplaint] = useState('');
+  const [historyOfPresentIllness, setHistoryOfPresentIllness] = useState('');
 
   // Point of Care Vitals & Exam
-  const [bpSystolic, setBpSystolic] = useState<number | ''>(126);
-  const [bpDiastolic, setBpDiastolic] = useState<number | ''>(82);
-  const [pulseRate, setPulseRate] = useState<number | ''>(74);
-  const [weightKg, setWeightKg] = useState<number | ''>(71.5);
-  const [randomBloodSugar, setRandomBloodSugar] = useState<number | ''>(142);
-  const [footExam, setFootExam] = useState(
-    'Normal 10g monofilament sensation bilaterally. Dorsalis pedis and posterior tibial pulses strong. No signs of fungal infection or calluses.'
-  );
-  const [generalExam, setGeneralExam] = useState(
-    'Conscious, oriented, afebrile, well-hydrated. Normal heart sounds and clear breath sounds.'
-  );
+  const [bpSystolic, setBpSystolic] = useState<number | ''>('');
+  const [bpDiastolic, setBpDiastolic] = useState<number | ''>('');
+  const [pulseRate, setPulseRate] = useState<number | ''>('');
+  const [weightKg, setWeightKg] = useState<number | ''>('');
+  const [randomBloodSugar, setRandomBloodSugar] = useState<number | ''>('');
+  const [footExam, setFootExam] = useState('');
+  const [generalExam, setGeneralExam] = useState('');
 
   // Diagnoses
-  const [diagnoses, setDiagnoses] = useState<ClinicalDiagnosisItem[]>([
-    {
-      code: 'E11.9',
-      display: 'Type 2 diabetes mellitus without complications',
-      category: 'CONFIRMED',
-    },
-    {
-      code: 'E78.5',
-      display: 'Hyperlipidemia, unspecified',
-      category: 'CONFIRMED',
-    },
-  ]);
+  const [diagnoses, setDiagnoses] = useState<ClinicalDiagnosisItem[]>([]);
   const [newDiagnosisName, setNewDiagnosisName] = useState('');
 
   // Digital Prescriptions (Rx)
-  const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>([
-    {
-      medicationName: 'Metformin Hydrochloride (Glucophage SR)',
-      dosage: '500 mg',
-      frequency: '1-0-1',
-      timing: 'AFTER_FOOD',
-      durationDays: 60,
-      instructions: 'Take 1 tablet after breakfast and 1 tablet after dinner with water.',
-    },
-    {
-      medicationName: 'Telmisartan Tablets',
-      dosage: '40 mg',
-      frequency: '1-0-0',
-      timing: 'BEFORE_FOOD',
-      durationDays: 60,
-      instructions: 'Take 1 tablet in the morning before breakfast.',
-    },
-  ]);
+  const [prescriptions, setPrescriptions] = useState<PrescriptionItem[]>([]);
 
   // Lab Orders & Lifestyle Advice
-  const [labOrders, setLabOrders] = useState<string[]>([
-    'HbA1c (Glycated Hemoglobin)',
-    'Fasting Lipid Profile',
-    'Serum Creatinine & eGFR',
-    'Urine Microalbumin/Creatinine Ratio',
-  ]);
+  const [labOrders, setLabOrders] = useState<string[]>([]);
   const [newLabOrder, setNewLabOrder] = useState('');
-  const [lifestyleAdvice, setLifestyleAdvice] = useState(
-    '30 minutes of moderate aerobic exercise (brisk walking) 5 days per week. Follow diabetes plate method: 50% low-glycemic vegetables, 25% lean protein, 25% whole grains. Self-monitor fasting glucose twice weekly.'
-  );
-  const [followUpDays, setFollowUpDays] = useState<number>(60);
+  const [lifestyleAdvice, setLifestyleAdvice] = useState('');
+  const [followUpDays, setFollowUpDays] = useState<number | null>(null);
 
   // -------------------------------------------------------------
   // Review & Signing Modal State
   // -------------------------------------------------------------
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
+  const [reviewMode, setReviewMode] = useState<'CONSULTATION' | 'PRESCRIPTION'>('CONSULTATION');
+  const [savedNoteId, setSavedNoteId] = useState('');
+  const [prescriptionDraftId, setPrescriptionDraftId] = useState('');
+  const [consultationApproved, setConsultationApproved] = useState(false);
   const [clinicianDeclarationAccepted, setClinicianDeclarationAccepted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -286,13 +251,8 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
     setPrescriptions((prev) => [
       ...prev,
       {
-        medicationName: '',
-        dosage: '500 mg',
-        frequency: '1-0-1',
-        timing: 'AFTER_FOOD',
-        durationDays: 30,
-        instructions: 'Take after meals with water.',
-      },
+        medicationName: '', dosage: '', frequency: '', timing: '', durationDays: 0, instructions: '',
+      } as unknown as PrescriptionItem,
     ]);
   };
 
@@ -330,58 +290,136 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
       setSubmitError('At least one confirmed clinical diagnosis is required.');
       return;
     }
-    const validRx = prescriptions.filter((p) => p.medicationName.trim().length > 0);
-    if (validRx.length === 0) {
-      setSubmitError('At least one valid medication must be prescribed.');
-      return;
-    }
     setSubmitError(null);
+    setSubmitSuccess(null);
     setClinicianDeclarationAccepted(false);
+    setReviewMode('CONSULTATION');
     setIsReviewModalOpen(true);
   };
 
-  // Finalize consultation & authorize prescription
-  const handleFinalizeAndSign = async () => {
-    if (!clinicianDeclarationAccepted) {
-      setSubmitError('You must review and accept the clinician authorization declaration.');
+  const buildConsultationPayload = () => ({
+    patientId: patient.id,
+    appointmentId,
+    chiefComplaint: chiefComplaint.trim(),
+    historyOfPresentIllness: historyOfPresentIllness.trim(),
+    examination: {
+      bpSystolic: typeof bpSystolic === 'number' ? bpSystolic : undefined,
+      bpDiastolic: typeof bpDiastolic === 'number' ? bpDiastolic : undefined,
+      pulseRate: typeof pulseRate === 'number' ? pulseRate : undefined,
+      weightKg: typeof weightKg === 'number' ? weightKg : undefined,
+      randomBloodSugar: typeof randomBloodSugar === 'number' ? randomBloodSugar : undefined,
+      generalExam: generalExam.trim(),
+      footExam: footExam.trim(),
+    },
+    diagnoses,
+    prescriptions: [],
+    labOrders,
+    lifestyleAdvice: lifestyleAdvice.trim(),
+    ...(followUpDays !== null ? { followUpDays } : {}),
+    doctorConfirmed: false,
+  });
+
+  const handleSaveDraft = async () => {
+    if (!chiefComplaint.trim()) {
+      setSubmitError('Add a chief complaint before saving this draft.');
       return;
     }
-
     setSubmitting(true);
     setSubmitError(null);
-
     try {
-      const activeRx = prescriptions.filter((p) => p.medicationName.trim().length > 0);
-      const activeLabs = labOrders.filter((l) => l.trim().length > 0);
-
-      await finalizeConsultationWorkspace({
-        patientId: patient.id,
-        appointmentId,
-        chiefComplaint: chiefComplaint.trim(),
-        historyOfPresentIllness: historyOfPresentIllness.trim(),
-        examination: {
-          bpSystolic: typeof bpSystolic === 'number' ? bpSystolic : undefined,
-          bpDiastolic: typeof bpDiastolic === 'number' ? bpDiastolic : undefined,
-          pulseRate: typeof pulseRate === 'number' ? pulseRate : undefined,
-          weightKg: typeof weightKg === 'number' ? weightKg : undefined,
-          randomBloodSugar: typeof randomBloodSugar === 'number' ? randomBloodSugar : undefined,
-          generalExam: generalExam.trim(),
-          footExam: footExam.trim(),
-        },
-        diagnoses,
-        prescriptions: activeRx,
-        labOrders: activeLabs,
-        lifestyleAdvice: lifestyleAdvice.trim(),
-        followUpDays,
-        doctorConfirmed: true,
-      });
-
-      setSubmitSuccess('Consultation finalized and prescription issued successfully!');
-      setTimeout(() => {
-        onSuccess();
-      }, 1200);
+      const result = await saveConsultationDraft(buildConsultationPayload());
+      setSavedNoteId(result.consultationNote.id);
+      setSubmitSuccess('Consultation draft saved. It remains unapproved and is not shared with the patient.');
+      setTimeout(() => setSubmitSuccess(null), 3500);
     } catch (err: any) {
-      setSubmitError(err.message || 'Failed to authorize and issue digital prescription.');
+      setSubmitError(err.message || 'Failed to save consultation draft.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleApproveConsultation = async () => {
+    if (!clinicianDeclarationAccepted) {
+      setSubmitError('Explicit approval is required before sharing consultation documentation.');
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      let noteId = savedNoteId;
+      if (!noteId) {
+        const saved = await saveConsultationDraft(buildConsultationPayload());
+        noteId = saved.consultationNote.id;
+        setSavedNoteId(noteId);
+      }
+      await approveConsultationDraft(noteId);
+      setConsultationApproved(true);
+      setClinicianDeclarationAccepted(false);
+      setSubmitSuccess('Consultation documentation approved and saved. No prescription has been issued.');
+      setIsReviewModalOpen(false);
+    } catch (err: any) {
+      setSubmitError(err.message || 'Failed to approve consultation documentation.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreatePrescriptionDraft = async () => {
+    if (!consultationApproved || !savedNoteId) {
+      setSubmitError('Approve and save consultation documentation before creating a prescription.');
+      return;
+    }
+    const activeRx = prescriptions.filter((p) => p.medicationName.trim().length > 0);
+    if (activeRx.length === 0) {
+      setSubmitError('Select a verified medication instruction before creating a prescription.');
+      return;
+    }
+    if (activeRx.some((p) => !p.dosage.trim() || !p.frequency || !p.timing || !Number.isFinite(p.durationDays) || p.durationDays < 1 || !p.instructions?.trim())) {
+      setSubmitError('Complete every prescription field from the verified medication source before saving the draft.');
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const result = await createPrescriptionDraft({
+        patientId: patient.id,
+        consultationNoteId: savedNoteId,
+        items: activeRx.map((item) => ({
+          medicineName: item.medicationName,
+          dosage: item.dosage,
+          frequency: item.frequency,
+          duration: `${item.durationDays} days`,
+          instructions: item.instructions,
+        })),
+        notes: lifestyleAdvice.trim() || undefined,
+        authorizeAndIssue: false,
+      });
+      setPrescriptionDraftId(result.prescription.id);
+      setReviewMode('PRESCRIPTION');
+      setSubmitSuccess(null);
+      setClinicianDeclarationAccepted(false);
+      setIsReviewModalOpen(true);
+    } catch (err: any) {
+      setSubmitError(err.message || 'Failed to create prescription draft.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleIssuePrescription = async () => {
+    if (!prescriptionDraftId || !clinicianDeclarationAccepted) {
+      setSubmitError('Review the prescription draft and explicitly approve issuance.');
+      return;
+    }
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      await issuePrescriptionDraft(prescriptionDraftId);
+      setSubmitSuccess('Prescription signed and issued. Patient notification and Health Vault document are available.');
+      setTimeout(() => onSuccess(), 1500);
+    } catch (err: any) {
+      setSubmitError(err.message || 'Failed to sign and issue prescription.');
+    } finally {
       setSubmitting(false);
     }
   };
@@ -439,7 +477,7 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                   Patient: <strong className="text-slate-900">{patient.fullName}</strong>
                 </span>
                 <span>•</span>
-                <span>{patient.diabetesType || 'Type 2 Diabetes Mellitus'}</span>
+                <span>{patient.diabetesType && patient.diabetesType !== 'UNKNOWN' ? patient.diabetesType : 'Not recorded'}</span>
                 <span>•</span>
                 <span>Encounter: {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>
                 {patient.knownAllergies && patient.knownAllergies !== 'None documented' && (
@@ -1106,6 +1144,7 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                             onChange={(e) => updatePrescriptionItem(idx, 'frequency', e.target.value)}
                             className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-teal-600"
                           >
+                            <option value="">Select verified frequency</option>
                             <option value="1-0-1">1-0-1 (Twice Daily)</option>
                             <option value="1-0-0">1-0-0 (Morning)</option>
                             <option value="0-0-1">0-0-1 (Night)</option>
@@ -1122,6 +1161,7 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                             onChange={(e) => updatePrescriptionItem(idx, 'timing', e.target.value)}
                             className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none focus:border-teal-600"
                           >
+                            <option value="">Select verified timing</option>
                             <option value="AFTER_FOOD">After Food</option>
                             <option value="BEFORE_FOOD">Before Food</option>
                             <option value="WITH_FOOD">With Food</option>
@@ -1136,7 +1176,7 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                             type="number"
                             value={rx.durationDays}
                             onChange={(e) =>
-                              updatePrescriptionItem(idx, 'durationDays', parseInt(e.target.value) || 30)
+                              updatePrescriptionItem(idx, 'durationDays', parseInt(e.target.value) || 0)
                             }
                             className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-bold text-slate-900 outline-none focus:border-teal-600"
                           />
@@ -1237,8 +1277,13 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                     <div className="flex items-center gap-2">
                       <input
                         type="number"
-                        value={followUpDays}
-                        onChange={(e) => setFollowUpDays(parseInt(e.target.value) || 30)}
+                        min={1}
+                        max={365}
+                        value={followUpDays ?? ''}
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setFollowUpDays(value === '' ? null : Number.parseInt(value, 10));
+                        }}
                         className="w-24 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-bold text-slate-900 outline-none focus:border-teal-600"
                       />
                       <span className="text-xs font-medium text-slate-600">days</span>
@@ -1259,9 +1304,17 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
             <footer className="border-t border-slate-200 px-6 py-4 bg-slate-50 flex items-center justify-between shrink-0">
               <div className="text-xs text-slate-500 flex items-center gap-1.5">
                 <ShieldCheck className="h-4 w-4 text-teal-600" />
-                <span>Prescriptions are digitally signed with clinical provenance and permanent audit record.</span>
+                <span>Consultation drafts are saved separately; patient prescriptions require a second explicit signature.</span>
               </div>
               <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  disabled={submitting || !!savedNoteId}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors disabled:opacity-50"
+                >
+                  {savedNoteId ? 'Draft Saved' : 'Save Draft'}
+                </button>
                 <button
                   type="button"
                   onClick={onClose}
@@ -1272,12 +1325,12 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleOpenReview}
-                  disabled={submitting}
+                  onClick={consultationApproved ? handleCreatePrescriptionDraft : handleOpenReview}
+                  disabled={submitting || (consultationApproved && !prescriptions.some((p) => p.medicationName.trim()))}
                   className="flex items-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:shadow transition-all disabled:opacity-50"
                 >
                   <FileCheck className="h-4 w-4" />
-                  Review &amp; Sign Prescription
+                  {consultationApproved ? 'Create & Review Prescription' : 'Review & Approve Documentation'}
                 </button>
               </div>
             </footer>
@@ -1302,7 +1355,7 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900">
-                    Review &amp; Authorize Digital Prescription
+                    {reviewMode === 'CONSULTATION' ? 'Review Consultation Documentation' : 'Review Prescription Draft'}
                   </h3>
                   <p className="text-xs text-slate-500">
                     Patient: {patient.fullName} ({patientRefCode})
@@ -1323,14 +1376,21 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                 <div className="p-6 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-2">
                   <CheckCircle2 className="h-10 w-10 text-emerald-600 mx-auto" />
                   <h4 className="text-base font-bold text-emerald-900">
-                    Prescription Successfully Issued &amp; Delivered
+                    {submitSuccess.includes('Prescription') ? 'Prescription Signed and Issued' : submitSuccess.includes('approved') ? 'Consultation Documentation Approved' : 'Consultation Draft Saved'}
                   </h4>
                   <p className="text-xs text-emerald-800">
-                    The clinical encounter has been finalized. The patient can now view their official prescription document in the AarogyaDamu Patient Companion application.
+                    {submitSuccess}
                   </p>
                 </div>
               ) : (
                 <>
+                  {reviewMode === 'CONSULTATION' ? <>
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <strong className="text-slate-700 uppercase tracking-wider text-[10px]">Consultation documentation</strong>
+                    <p><b>Chief complaint:</b> {chiefComplaint}</p>
+                    <p><b>History of present illness:</b> {historyOfPresentIllness || 'Not provided'}</p>
+                    <p><b>Examination notes:</b> {generalExam || 'Not provided'}</p>
+                  </div>
                   {/* Summary of Diagnoses */}
                   <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                     <span className="font-bold text-slate-700 uppercase tracking-wider text-[10px]">
@@ -1343,7 +1403,8 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                     </ul>
                   </div>
 
-                  {/* Summary of Prescribed Medications */}
+                  </> : <>
+                  {/* Summary of Prescription Draft */}
                   <div className="rounded-xl border border-slate-200 overflow-hidden">
                     <div className="px-3.5 py-2 bg-slate-100 font-bold text-slate-800 text-[11px]">
                       Prescribed Medications ({prescriptions.filter((p) => p.medicationName.trim()).length} Items)
@@ -1367,6 +1428,9 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                     </div>
                   </div>
 
+                  </>}
+
+                  {reviewMode === 'CONSULTATION' && <>
                   {/* Ordered Labs & Follow-up */}
                   <div className="grid grid-cols-2 gap-3">
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
@@ -1377,9 +1441,13 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                       <span className="font-bold text-slate-700 uppercase text-[10px]">Follow-Up Review:</span>
-                      <p className="text-slate-900 mt-1 font-semibold">{followUpDays} days</p>
+                      <p className="text-slate-900 mt-1 font-semibold">
+                        {followUpDays === null ? 'Not specified' : `${followUpDays} days`}
+                      </p>
                     </div>
                   </div>
+
+                  </>}
 
                   {/* Clinician Declaration Statement */}
                   <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-4 space-y-2.5">
@@ -1388,7 +1456,9 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                       <span>Formal Clinician Authorization Declaration</span>
                     </div>
                     <p className="text-[11px] text-teal-950 leading-relaxed">
-                      "I hereby certify that I have conducted a clinical evaluation of this patient, personally reviewed their diagnostic findings, and authorized the medications and care plan specified above in accordance with clinical guidelines."
+                      {reviewMode === 'CONSULTATION'
+                        ? 'Review the consultation note and approve it to save the clinical documentation for the care team.'
+                        : 'Review the saved prescription draft against its verified source before signing and issuing it.'}
                     </p>
                     <label className="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
                       <input
@@ -1398,7 +1468,9 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                         className="mt-0.5 rounded border-slate-300 text-teal-600 focus:ring-teal-600"
                       />
                       <span className="text-xs font-bold text-slate-900">
-                        I approve this consultation and authorize the immediate delivery of this digital prescription to the patient.
+                        {reviewMode === 'CONSULTATION'
+                          ? 'I reviewed and approve this consultation documentation.'
+                          : 'I approve this prescription draft and authorize signature and issue.'}
                       </span>
                     </label>
                   </div>
@@ -1418,12 +1490,14 @@ export const ConsultationWorkspaceModal: FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleFinalizeAndSign}
+                  onClick={reviewMode === 'CONSULTATION' ? handleApproveConsultation : handleIssuePrescription}
                   disabled={submitting || !clinicianDeclarationAccepted}
                   className="flex items-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 px-6 py-2.5 text-xs font-bold text-white shadow-xs hover:shadow transition-all disabled:opacity-50"
                 >
                   <FileCheck className="h-4 w-4" />
-                  {submitting ? 'Signing & Delivering…' : 'Sign & Send Prescription'}
+                  {submitting
+                    ? reviewMode === 'CONSULTATION' ? 'Approving…' : 'Signing & Issuing…'
+                    : reviewMode === 'CONSULTATION' ? 'Approve Documentation' : 'Sign & Issue Prescription'}
                 </button>
               </div>
             )}

@@ -1,18 +1,22 @@
 const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { assertSafeTestDatabase } = require('./test-db-guard.cjs');
+const { assertSafeTestDatabase, validateDatabaseUrl } = require('./test-db-guard.cjs');
 
 const rootDir = path.resolve(__dirname, '../../..');
 const apiDir = path.resolve(__dirname, '..');
 const token = crypto.randomBytes(32).toString('hex');
 const configuredTestDatabaseUrl = process.env.AAROGYADAMU_TEST_DATABASE_URL ||
-  'postgresql://aarogyadamu:local-audit-password@127.0.0.1:55432/aarogyadamu_test?schema=public';
+  'postgresql://aarogyadamu_app:AarogyaAppRuntime2026!@127.0.0.1:55432/aarogyadamu_test?schema=public&sslmode=disable';
+const configuredMigrationDatabaseUrl = process.env.AAROGYADAMU_TEST_MIGRATION_DATABASE_URL ||
+  'postgresql://aarogyadamu:local-audit-password@127.0.0.1:55432/aarogyadamu_test?schema=public&sslmode=disable';
 const testDatabaseUrl = `${configuredTestDatabaseUrl}${configuredTestDatabaseUrl.includes('?') ? '&' : '?'}connection_limit=5&pool_timeout=60`;
+const migrationDatabaseUrl = `${configuredMigrationDatabaseUrl}${configuredMigrationDatabaseUrl.includes('?') ? '&' : '?'}connection_limit=5&pool_timeout=60`;
 const environment = {
   ...process.env,
   NODE_ENV: 'test',
   DATABASE_URL: testDatabaseUrl,
+  AAROGYADAMU_TEST_ADMIN_DATABASE_URL: migrationDatabaseUrl,
   AAROGYADAMU_TEST_TOKEN: token,
   ALLOWED_ORIGINS: 'http://localhost:5173,http://localhost:8081',
   ENABLE_DEV_DEMO_MODE: 'false',
@@ -30,15 +34,47 @@ const environment = {
 delete environment.ADMIN_DATABASE_URL;
 delete environment.MIGRATION_DATABASE_URL;
 
-function run(command, args, cwd = apiDir) {
-  const result = spawnSync(command, args, { cwd, env: environment, stdio: 'inherit' });
+function run(command, args, cwd = apiDir, env = environment) {
+  const result = spawnSync(command, args, { cwd, env, stdio: 'inherit' });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status || 1);
 }
 
 assertSafeTestDatabase(environment);
 
-run(process.execPath, [path.join(__dirname, 'prisma-command.cjs'), 'migrate', 'reset', '--force', '--skip-seed', '--skip-generate']);
+const migrationEnvironment = { ...environment, DATABASE_URL: migrationDatabaseUrl };
+assertSafeTestDatabase(migrationEnvironment);
+run(process.execPath, [path.join(__dirname, 'prisma-command.cjs'), 'migrate', 'reset', '--force', '--skip-seed', '--skip-generate'], apiDir, migrationEnvironment);
+const parsedTestUrl = new URL(testDatabaseUrl);
+const parsedMigrationUrl = new URL(migrationDatabaseUrl);
+const desiredAppRolePassword = parsedTestUrl.password ? decodeURIComponent(parsedTestUrl.password) : '';
+const allowRolePasswordSync = process.env.CI === 'true' || process.env.AAROGYADAMU_SYNC_TEST_ROLE_PASSWORD === 'true';
+if (
+  allowRolePasswordSync &&
+  parsedTestUrl.username === 'aarogyadamu_app' &&
+  desiredAppRolePassword &&
+  desiredAppRolePassword !== 'AarogyaAppRuntime2026!'
+) {
+  // Re-validate both endpoints and ensure role synchronization stays strictly scoped to the same isolated local *_test target.
+  const safeTestTarget = validateDatabaseUrl(testDatabaseUrl, 'AAROGYADAMU_TEST_DATABASE_URL');
+  const safeMigrationTarget = validateDatabaseUrl(migrationDatabaseUrl, 'AAROGYADAMU_TEST_MIGRATION_DATABASE_URL');
+  if (parsedTestUrl.host !== parsedMigrationUrl.host || safeTestTarget.databaseName !== safeMigrationTarget.databaseName) {
+    throw new Error('Refusing test role password sync: test and migration URLs must target the same local *_test database instance.');
+  }
+  const syncRoleScript = [
+    "const { PrismaClient } = require('@prisma/client');",
+    'const prisma = new PrismaClient();',
+    "const pwd = process.env.AAROGYADAMU_SYNC_APP_ROLE_PASSWORD || '';",
+    "const escaped = pwd.replace(/'/g, \"''\");",
+    "prisma.$executeRawUnsafe(\"ALTER ROLE aarogyadamu_app WITH PASSWORD '\" + escaped + \"'\")",
+    '.then(() => prisma.$disconnect())',
+    '.catch(async (err) => { console.error(err); await prisma.$disconnect(); process.exit(1); });',
+  ].join(' ');
+  run(process.execPath, ['-e', syncRoleScript], apiDir, {
+    ...migrationEnvironment,
+    AAROGYADAMU_SYNC_APP_ROLE_PASSWORD: desiredAppRolePassword,
+  });
+}
 const userArgs = process.argv.slice(2);
 run(process.execPath, [path.join(rootDir, 'node_modules', 'jest', 'bin', 'jest.js'), '--runInBand', '--detectOpenHandles', ...userArgs]);
 if (userArgs.length === 0) {

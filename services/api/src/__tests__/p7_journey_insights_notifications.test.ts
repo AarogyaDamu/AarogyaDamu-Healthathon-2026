@@ -11,7 +11,11 @@ import {
   explainReminderTool,
 } from '../ai/agent/readOnlyTools';
 
-import { setFeatureFlag } from '../features/featureFlags';
+// Feature flags are read-only to the restricted runtime role. Enable the
+// synthetic test paths through the test environment instead of attempting a
+// privileged database write from application traffic.
+process.env.FEATURE_FLAG_P0_6_GROQ_VOICE_ASSISTANT = 'true';
+process.env.FEATURE_FLAG_P0_6_GROQ_DAMU_ASSISTANT = 'true';
 
 describe('Phase 7 — Health Journey Insights, Progress Monitoring & Notifications Test Suite', () => {
   let doctorAssigned: { id: string; email: string; token: string };
@@ -27,9 +31,6 @@ describe('Phase 7 — Health Journey Insights, Progress Monitoring & Notificatio
   jest.setTimeout(45000);
 
   beforeAll(async () => {
-    await setFeatureFlag('P0_6_GROQ_VOICE_ASSISTANT', true, 'development');
-    await setFeatureFlag('P0_6_GROQ_DAMU_ASSISTANT', true, 'development');
-
     const passwordHash = await bcrypt.hash('SecurePass123!', 10);
 
     const createUser = async (email: string, fullName: string, isClinician = false) => {
@@ -532,7 +533,7 @@ describe('Phase 7 — Health Journey Insights, Progress Monitoring & Notificatio
         'Take 500mg Metformin twice daily with food.',
         'MEDICATION',
       );
-      expect(medPreview.previewTitle).toBe('AarogyaDamu Med Reminder');
+      expect(medPreview.previewTitle).toBe('Diabetes Care Med Reminder');
       expect(medPreview.previewMessage).not.toContain('Metformin');
       expect(medPreview.previewMessage).not.toContain('500mg');
 
