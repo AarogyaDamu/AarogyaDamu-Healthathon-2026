@@ -48,6 +48,13 @@ run(process.execPath, [path.join(__dirname, 'prisma-command.cjs'), 'migrate', 'r
 const parsedTestUrl = new URL(testDatabaseUrl);
 const parsedMigrationUrl = new URL(migrationDatabaseUrl);
 const desiredAppRolePassword = parsedTestUrl.password ? decodeURIComponent(parsedTestUrl.password) : '';
+if (parsedTestUrl.username === 'aarogyadamu_app' && desiredAppRolePassword) {
+  environment.APP_RUNTIME_DB_PASSWORD = desiredAppRolePassword;
+}
+const ownerEnvironment = {
+  ...environment,
+  DATABASE_URL: migrationDatabaseUrl,
+};
 const allowRolePasswordSync = process.env.CI === 'true' || process.env.AAROGYADAMU_SYNC_TEST_ROLE_PASSWORD === 'true';
 if (
   allowRolePasswordSync &&
@@ -71,12 +78,31 @@ if (
     '.catch(async (err) => { console.error(err); await prisma.$disconnect(); process.exit(1); });',
   ].join(' ');
   run(process.execPath, ['-e', syncRoleScript], apiDir, {
-    ...migrationEnvironment,
+    ...ownerEnvironment,
     AAROGYADAMU_SYNC_APP_ROLE_PASSWORD: desiredAppRolePassword,
   });
 }
 const userArgs = process.argv.slice(2);
-run(process.execPath, [path.join(rootDir, 'node_modules', 'jest', 'bin', 'jest.js'), '--runInBand', '--detectOpenHandles', ...userArgs]);
-if (userArgs.length === 0) {
-  run(process.execPath, [path.join(rootDir, 'node_modules', 'vitest', 'vitest.mjs'), 'run', 'tests/integration/api.test.ts'], rootDir);
+const jestBin = path.join(rootDir, 'node_modules', 'jest', 'bin', 'jest.js');
+if (userArgs.length > 0) {
+  const onlyRestrictedIntegration =
+    userArgs.length === 1 && userArgs[0].includes('doctor_patient_registration_integration');
+  run(process.execPath, [jestBin, '--runInBand', '--detectOpenHandles', ...userArgs], apiDir, onlyRestrictedIntegration ? environment : ownerEnvironment);
+} else {
+  // 1) Run suites that seed fixtures with DATABASE_URL as test DB owner while testing aarogyadamu_app via APP_RUNTIME_DB_PASSWORD
+  run(
+    process.execPath,
+    [jestBin, '--runInBand', '--detectOpenHandles', '--testPathIgnorePatterns', 'doctor_patient_registration_integration\\.test\\.ts$'],
+    apiDir,
+    ownerEnvironment,
+  );
+  // 2) Run strict restricted-role API integration acceptance with DATABASE_URL=aarogyadamu_app and AAROGYADAMU_TEST_ADMIN_DATABASE_URL=owner
+  run(
+    process.execPath,
+    [jestBin, '--runInBand', '--detectOpenHandles', 'src/__tests__/doctor_patient_registration_integration.test.ts'],
+    apiDir,
+    environment,
+  );
+  // 3) Run root integration tests
+  run(process.execPath, [path.join(rootDir, 'node_modules', 'vitest', 'vitest.mjs'), 'run', 'tests/integration/api.test.ts'], rootDir, ownerEnvironment);
 }
