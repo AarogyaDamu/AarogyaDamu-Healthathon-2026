@@ -42,7 +42,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js runtime (from .nvmrc: 22.x)
+      - name: "Setup Node.js runtime (from .nvmrc: 22.x)"
         uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
