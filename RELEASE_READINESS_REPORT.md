@@ -1,5 +1,33 @@
 # AarogyaDamu Release Readiness Report
 
+## 2026-12-15 execution update
+
+This release pass preserved the existing broad user-owned worktree and did not stage, discard, or overwrite it. Current Git state is `main` at `530ecc467e9eae7da3b4dbd7ad64fbebc968a4b9`, with `origin/main` at the same commit; the worktree contains 147 staged paths, 371 changed paths, and 147 untracked paths owned by the existing workspace state.
+
+Local verification completed in this pass:
+
+- `npm run build:contracts`: PASS.
+- `npm run db:validate`: PASS.
+- `npm run build:api`: PASS after Prisma client generation and TypeScript compilation.
+- `npm run build:web`: PASS.
+- `npm run build:mobile:web`: PASS; staging export emitted `apps/mobile/dist`.
+- `npm run test:web`: PASS, 69/69.
+- `npm run test:mobile`: PASS, 86/86.
+- Mobile TypeScript typecheck: PASS.
+- Guarded registration Jest suite: PASS, 1 suite / 4 tests.
+- Protected access-guide PDF SHA-256: PASS, `577391E9FCE5C37C6AC134D508A68DCEF975E53F4CF7184F61446D01E19D28AE`.
+- Training video metadata was read from the unchanged local asset; 11 chapters were present and the duration was 525.365 seconds.
+
+Hosted control-plane evidence obtained through the authenticated Render CLI:
+
+- API service `srv-dbnfofu7bikc73cef74g`: auto-deploy `no`; current live deployment `dep-dc62asmi0phs73fj05jg`, commit `9e515da0a9f5a6a1490f003bd3d33e79baba6b1e`.
+- Doctor Web service `srv-dbnhpf3m8hqs73c8l2eg`: auto-deploy `yes`; current live deployment `dep-dcddcvjm8hqs73a3k7v0`, commit `12f101bc8848863fe1cb2588a2b5faf717abc640`.
+- Patient Web service `srv-dbnkpl15efls73bkdoog`: auto-deploy `yes`; current live deployment `dep-dcddcvi9lscs73e79ri0`, commit `12f101bc8848863fe1cb2588a2b5faf717abc640`.
+- The two static portal URLs returned HTTP 200 through the escalated network path. The API health endpoint timed out from that path, although Render service logs record repeated `/health/ready` HTTP 200 responses.
+- API logs also record repeated `42501 permission denied for schema _security_vault` errors from the restricted runtime. This is a hosted security/readiness issue requiring database-owner investigation; it was not suppressed or bypassed.
+
+Release boundary: no hosted Neon backup/restore evidence, disposable-branch migration run, Appointment lock assessment, or verified restricted-role RLS integration run is available in this environment. The repository contains three later migration directories outside the six explicitly authorized directories (`20261210100000_appointment_notification_and_clinic_assignment_rls`, `20261210110000_clinic_assignment_actor_scope`, and `20261210120000_remove_unverified_diagnosis_year_default`), so the primary migration boundary remains closed. No Render deployment or Git push was triggered by this pass because pushing the local Doctor Web registration changes while the API remains on the older deployment would violate the coordinated-deployment dependency.
+
 **Assessment date:** 2026-12-10
 **Branch:** `main`
 **HEAD:** `12f101bc8848863fe1cb2588a2b5faf717abc640`
