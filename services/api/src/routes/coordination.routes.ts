@@ -87,6 +87,39 @@ function getActor(req: Request) {
   return (req as AuthenticatedRequest).user;
 }
 
+type ClinicianDirectorySummary = {
+  id: string;
+  email: string;
+  profile: { fullName: string } | null;
+  doctorAvailabilities: Array<{
+    dayOfWeek: number;
+    startTime: string;
+    endTime: string;
+    slotDurationMinutes: number;
+    clinicName: string | null;
+  }>;
+};
+
+type ClinicianSummary = {
+  id: string;
+  email: string;
+  profile: { fullName: string } | null;
+};
+
+async function findClinicianSummary(
+  doctorId: string,
+  actorCtx: { userId?: string; patientId?: string },
+): Promise<ClinicianSummary | null> {
+  return runWithTenantContext(
+    { ...actorCtx, isSystemWorker: true, workerScope: 'INVITATION_WORKER' },
+    () =>
+      prisma.user.findFirst({
+        where: { id: doctorId, isClinician: true },
+        select: { id: true, email: true, profile: { select: { fullName: true } } },
+      }) as Promise<ClinicianSummary | null>,
+  );
+}
+
 function nextCalendarDate(date: string): string {
   const [year, month, day] = date.split('-').map(Number);
   const next = new Date(Date.UTC(year, month - 1, day + 1));
@@ -318,29 +351,34 @@ router.get('/context', async (req: Request, res: Response) => {
 // GET /api/coordination/doctors
 // Only lists accounts approved as clinicians in the DB.
 // ------------------------------------------------------
-router.get('/doctors', async (_req: Request, res: Response) => {
+router.get('/doctors', async (req: Request, res: Response) => {
   try {
-    const doctors = await prisma.user.findMany({
-      where: { isClinician: true },
-      select: {
-        id: true,
-        email: true,
-        profile: {
-          select: { fullName: true },
-        },
-        doctorAvailabilities: {
-          where: { isActive: true },
+    const actor = getActor(req);
+    const doctors = (await runWithTenantContext(
+      { userId: actor?.id, isSystemWorker: true, workerScope: 'INVITATION_WORKER' },
+      () =>
+        prisma.user.findMany({
+          where: { isClinician: true },
           select: {
-            dayOfWeek: true,
-            startTime: true,
-            endTime: true,
-            slotDurationMinutes: true,
-            clinicName: true,
+            id: true,
+            email: true,
+            profile: {
+              select: { fullName: true },
+            },
+            doctorAvailabilities: {
+              where: { isActive: true },
+              select: {
+                dayOfWeek: true,
+                startTime: true,
+                endTime: true,
+                slotDurationMinutes: true,
+                clinicName: true,
+              },
+            },
           },
-        },
-      },
-      orderBy: { email: 'asc' },
-    });
+          orderBy: { email: 'asc' },
+        }),
+    )) as ClinicianDirectorySummary[];
 
     res.json({
       doctors: doctors.map((doctor) => ({
@@ -390,12 +428,8 @@ router.get('/doctors/:doctorId/availability', async (req: Request, res: Response
       return;
     }
 
-    const doctor = await prisma.user.findFirst({
-      where: { id: doctorId, isClinician: true },
-      include: {
-        profile: { select: { fullName: true } },
-      },
-    });
+    const actor = getActor(req);
+    const doctor = await findClinicianSummary(doctorId, { userId: actor?.id });
 
     if (!doctor) {
       res.status(404).json({ error: 'Doctor not found or not an active clinician.' });
@@ -1067,18 +1101,27 @@ router.post('/appointments', async (req: Request, res: Response) => {
       }
     }
 
+    if (actor.isClinician) {
+      const assignment = await prisma.doctorPatientAssignment.findUnique({
+        where: {
+          doctorId_patientId: { doctorId, patientId },
+        },
+      });
+
+      if (!assignment || assignment.status !== 'ACTIVE') {
+        res.status(403).json({
+          error: 'Doctors may schedule visits only for their active assigned patients.',
+        });
+        return;
+      }
+    }
+
     const patient = await prisma.user.findUnique({
       where: { id: patientId },
       select: { id: true, email: true, profile: { select: { fullName: true } } },
     });
 
-    const doctor = await prisma.user.findFirst({
-      where: {
-        id: doctorId,
-        isClinician: true,
-      },
-      select: { id: true, email: true, profile: { select: { fullName: true } } },
-    });
+    const doctor = await findClinicianSummary(doctorId, { userId: actor.id, patientId });
 
     if (!patient || !doctor) {
       res.status(404).json({
@@ -1118,21 +1161,6 @@ router.post('/appointments', async (req: Request, res: Response) => {
         answers[key] = value;
       }
       serializedQuestionnaire = serializeIntakeAnswers(answers);
-    }
-
-    if (actor.isClinician) {
-      const assignment = await prisma.doctorPatientAssignment.findUnique({
-        where: {
-          doctorId_patientId: { doctorId, patientId },
-        },
-      });
-
-      if (!assignment || assignment.status !== 'ACTIVE') {
-        res.status(403).json({
-          error: 'Doctors may schedule visits only for their active assigned patients.',
-        });
-        return;
-      }
     }
 
     if (input.idempotencyKey) {
