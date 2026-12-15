@@ -17,6 +17,7 @@ Local verification completed in this pass:
 - Guarded registration Jest suite: PASS, 1 suite / 4 tests.
 - Protected access-guide PDF SHA-256: PASS, `577391E9FCE5C37C6AC134D508A68DCEF975E53F4CF7184F61446D01E19D28AE`.
 - Training video metadata was read from the unchanged local asset; 11 chapters were present and the duration was 525.365 seconds.
+- The existing EAS artifact URL returned HTTP 200 with `content-length: 64097596` and `application/octet-stream`: `https://expo.dev/artifacts/eas/jTqucg1rHyytTxkP5bJSbmCmCrHyPOkiMwXUyNGqNZI.apk`. Repository configuration matches package `in.panumirge.aarogyadamu`, version `1.0.6`, version code `7`, and the `preview` internal-APK profile. No physical-device install/runtime test was possible because `adb` is not installed and the local release APK metadata is an older `1.0.1` build.
 
 Hosted control-plane evidence obtained through the authenticated Render CLI:
 
