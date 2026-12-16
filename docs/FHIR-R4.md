@@ -27,7 +27,7 @@ Rather than superficially renaming internal database columns, AarogyaDamu implem
 | **`User` + `PatientProfile`** | `Patient` | System `identifiers/patient`, HumanName, ContactPoint | `StructureDefinition/Patient` |
 | **`User` (Clinician)** | `Practitioner` | Qualification: SNOMED CT `11935004` (Diabetologist) | `StructureDefinition/Practitioner` |
 | **`CaregiverConsent` / Caregiver User** | `RelatedPerson` | HL7 RoleCode `DAU`, `SON`, `FAMMEMB`, reference to `Patient` | `StructureDefinition/RelatedPerson` |
-| **`HealthObservation`** | `Observation` | LOINC (`14771-0`, `1558-6`, `88365-2`, `4548-4`, `85354-9`), UCUM | `StructureDefinition/Observation`, `vitalsigns` |
+| **`HealthObservation`** | `Observation` | LOINC (`41653-7`, `1558-6`, `14771-0`, `88365-2`, `4548-4`, `85354-9`), UCUM | `StructureDefinition/Observation`, `vitalsigns` |
 | **Diabetes Diagnosis** | `Condition` | SNOMED CT `44054006` (T2DM), ICD-10 `E11` | `StructureDefinition/Condition` |
 | **`CarePlan`** | `CarePlan` | Category: SNOMED CT `734163000` (Diabetes care plan), activities | `StructureDefinition/CarePlan` |
 | **`CarePlanGoal`** | `Goal` | LifecycleStatus (`active`, `completed`), target ranges | `StructureDefinition/Goal` |

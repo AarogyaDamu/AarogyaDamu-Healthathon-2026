@@ -273,7 +273,7 @@ export default function MedicationsScreen() {
             <ShieldCheck color="#004D4D" size={16} />
           </View>
           <Text style={styles.safetyNoticeText}>
-            AarogyaDamu is a personal health companion, not a prescriber. Your medication regimen is prescribed and governed by your doctor. Prescriptions cannot be added or altered without clinician authorization. To Pause Medication, contact your doctor. Reason for pausing medication must be evaluated clinically.
+            Diabetes Care is a personal health companion, not a prescriber. Your medication regimen is prescribed and governed by your doctor. Prescriptions cannot be added or altered without clinician authorization. To Pause Medication, contact your doctor. Reason for pausing medication must be evaluated clinically.
           </Text>
         </View>
 
@@ -285,10 +285,10 @@ export default function MedicationsScreen() {
                 <View style={styles.statsIconBox}>
                   <CheckCircle2 color={theme.colors.primary} size={16} />
                 </View>
-                <div>
+                <View>
                   <Text style={styles.statsTitle}>14-Day Adherence Rate</Text>
                   <Text style={styles.statsSubtitle}>Confirmed dose consistency profile</Text>
-                </div>
+                </View>
               </View>
               <View style={styles.adherenceBadge}>
                 <Star color="#211b00" size={11} fill="#211b00" />
@@ -1111,7 +1111,7 @@ export default function MedicationsScreen() {
                   </View>
                 </View>
                 <Text style={styles.sealDisclaimer}>
-                  This prescription was authorized through the AarogyaDamu Clinical Command Center. Tamper-evident digital audit trail recorded with medical council compliance.
+                  This prescription was authorized through the Diabetes Care Clinical Command Center. Tamper-evident digital audit trail recorded with medical council compliance.
                 </Text>
               </View>
             </ScrollView>

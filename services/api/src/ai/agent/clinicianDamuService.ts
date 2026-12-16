@@ -275,8 +275,8 @@ export class ClinicianDamuService {
     return {
       patientId: patient.id,
       patientName: patient.profile?.fullName || patient.email.split('@')[0],
-      diabetesType: patient.profile?.diabetesType || 'Type 2 Diabetes',
-      diagnosisYear: patient.profile?.diagnosisYear || 2021,
+      diabetesType: patient.profile?.diabetesType && patient.profile.diabetesType !== 'UNKNOWN' ? patient.profile.diabetesType : 'Not recorded',
+      diagnosisYear: patient.profile?.diagnosisYear ?? null,
       knownAllergies: patient.profile?.knownAllergies || 'None documented',
       timeframeDays,
       glucoseMetrics: {

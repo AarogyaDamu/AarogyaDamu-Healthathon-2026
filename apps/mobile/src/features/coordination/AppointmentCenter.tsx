@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { PRE_VISIT_QUESTIONNAIRE_QUESTIONS, type QuestionnaireQuestion } from '@aarogyadamu/contracts';
+import { assessIntakeCompletion, CLINIC_TIME_ZONE, formatClinicDateTime, PRE_VISIT_QUESTIONNAIRE_QUESTIONS, type QuestionnaireQuestion } from '@aarogyadamu/contracts';
+import { subscribeRealtimeCareEvents } from '../../services/realtimeEvents';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -45,14 +46,9 @@ function defaultDate(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function displayDate(value: string): string {
+function displayDate(value: string, timeZone = CLINIC_TIME_ZONE): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? value
-    : date.toLocaleString('en-IN', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-      });
+  return Number.isNaN(date.getTime()) ? value : `${formatClinicDateTime(date, timeZone)} (${timeZone})`;
 }
 
 export default function AppointmentCenter({ mode }: Props) {
@@ -79,6 +75,7 @@ export default function AppointmentCenter({ mode }: Props) {
   // 18-Question Pre-Consultation State
   const [questionnaireAnswers, setQuestionnaireAnswers] = useState<Record<string, any>>({});
   const [questionnaire, setQuestionnaire] = useState(FALLBACK_QUESTIONNAIRE);
+  const intakeCompletion = assessIntakeCompletion(questionnaireAnswers, questionnaire);
   const [activeQuestionnaireSection, setActiveQuestionnaireSection] = useState<1 | 2 | 3>(1);
 
   // Modals & Action State
@@ -192,6 +189,14 @@ export default function AppointmentCenter({ mode }: Props) {
   }, [loadOptions, loadAppointments]);
 
   useEffect(() => {
+    return subscribeRealtimeCareEvents((evt) => {
+      if (evt.eventType.startsWith('APPOINTMENT_') || evt.category === 'APPOINTMENT') {
+        void loadAppointments();
+      }
+    });
+  }, [loadAppointments]);
+
+  useEffect(() => {
     if (selectedDoctorId && bookingDate) {
       void loadSlots(selectedDoctorId, bookingDate);
     }
@@ -243,7 +248,10 @@ export default function AppointmentCenter({ mode }: Props) {
         reason: reason.trim(),
         visitType,
         clinicName,
-        questionnaireResponse: questionnaireAnswers,
+        questionnaireResponse: {
+          ...questionnaireAnswers,
+          _intake: { ...intakeCompletion, version: '1.0', savedAt: new Date().toISOString() },
+        },
         idempotencyKey: `appointment-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
       };
 
@@ -545,7 +553,7 @@ export default function AppointmentCenter({ mode }: Props) {
             <View style={styles.stepContent}>
               <View style={styles.disclaimerBox}>
                 <Text style={styles.disclaimerText}>
-                  🛡️ <Text style={{ fontWeight: 'bold' }}>AarogyaDamu Clinical Intake Protocol:</Text> This
+                  🛡️ <Text style={{ fontWeight: 'bold' }}>Diabetes Care Clinical Intake Protocol:</Text> This
                   18-question pre-consultation assessment prepares your doctor for your visit. It is not a
                   diagnostic directive. In case of severe emergency symptoms, seek immediate hospital care.
                 </Text>
@@ -584,6 +592,7 @@ export default function AppointmentCenter({ mode }: Props) {
                   <Text style={styles.questionTitle}>
                     Q{q.order}. {q.title}
                   </Text>
+                  {q.required && <Text style={styles.smallText}>Required for a completed intake</Text>}
 
                   {q.type === 'SINGLE_SELECT' && q.options && (
                     <View style={styles.optionsWrap}>
@@ -664,7 +673,7 @@ export default function AppointmentCenter({ mode }: Props) {
                 </Text>
                 <Text style={styles.summaryRow}>
                   <Text style={styles.bold}>Date & Time: </Text>
-                  {bookingDate} at {selectedSlot?.startTime} (30 mins)
+                  {bookingDate} at {selectedSlot?.startTime} ({CLINIC_TIME_ZONE}, 30 mins)
                 </Text>
                 <Text style={styles.summaryRow}>
                   <Text style={styles.bold}>Visit Type: </Text>
@@ -676,7 +685,11 @@ export default function AppointmentCenter({ mode }: Props) {
                 </Text>
                 <Text style={styles.summaryRow}>
                   <Text style={styles.bold}>Pre-Visit Assessment: </Text>
-                  18 Clinical Questions Completed ✓
+                  {intakeCompletion.status === 'completed'
+                    ? `Completed (${intakeCompletion.requiredAnswered}/${intakeCompletion.requiredTotal} required answers)`
+                    : intakeCompletion.status === 'partially_completed'
+                      ? `Partially completed (${intakeCompletion.requiredAnswered}/${intakeCompletion.requiredTotal} required answers)`
+                      : `Incomplete (0/${intakeCompletion.requiredTotal} required answers)`}
                 </Text>
               </View>
 
@@ -788,7 +801,7 @@ export default function AppointmentCenter({ mode }: Props) {
                   </View>
 
                   <Text style={styles.clinicText}>🏥 {appt.clinicName || 'Apollo Sugar Clinic, Pune'}</Text>
-                  <Text style={styles.timeText}>🕒 {displayDate(appt.scheduledAt)} (30 mins)</Text>
+                  <Text style={styles.timeText}>🕒 {displayDate(appt.scheduledAt, appt.timeZone || CLINIC_TIME_ZONE)} ({appt.durationMinutes || 30} mins)</Text>
                   <Text style={styles.bodyText}>
                     <Text style={styles.bold}>Reason: </Text>
                     {appt.reason}
@@ -820,7 +833,7 @@ export default function AppointmentCenter({ mode }: Props) {
                         style={styles.actionButtonOutline}
                         onPress={() => setSelectedQuestionnaireAppt(appt)}
                       >
-                        <Text style={styles.actionButtonOutlineText}>View Intake Assessment</Text>
+                        <Text style={styles.actionButtonOutlineText}>View Intake ({appt.questionnaireResponse?._intake?.status || assessIntakeCompletion(appt.questionnaireResponse || {}, questionnaire).status})</Text>
                       </TouchableOpacity>
                     )}
 
@@ -849,7 +862,7 @@ export default function AppointmentCenter({ mode }: Props) {
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>Pre-Consultation Intake Answers</Text>
             <Text style={styles.modalSubtitle}>
-              Completed by: {selectedQuestionnaireAppt.patientName}
+              Intake {selectedQuestionnaireAppt.questionnaireResponse?._intake?.status || assessIntakeCompletion(selectedQuestionnaireAppt.questionnaireResponse || {}, questionnaire).status} · Patient: {selectedQuestionnaireAppt.patientName}
             </Text>
 
             <ScrollView style={{ maxHeight: 350, marginVertical: 12 }}>

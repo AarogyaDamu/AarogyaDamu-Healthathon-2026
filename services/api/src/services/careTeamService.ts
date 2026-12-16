@@ -141,7 +141,7 @@ export class CareTeamService {
                 fullName: name,
                 diabetesType: 'NONE',
                 diagnosisYear: 2020,
-                primaryClinician: 'AarogyaDamu Clinical Team',
+                primaryClinician: 'Diabetes Care Clinical Team',
               },
             },
           },

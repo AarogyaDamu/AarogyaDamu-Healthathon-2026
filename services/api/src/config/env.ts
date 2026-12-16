@@ -3,6 +3,9 @@ import path from 'path';
 import { z } from 'zod';
 
 if (process.env.NODE_ENV !== 'test') {
+  if (process.env.DOTENV_CONFIG_PATH) {
+    dotenv.config({ path: path.resolve(process.env.DOTENV_CONFIG_PATH) });
+  }
   dotenv.config({ path: path.resolve(__dirname, '../../.env') });
   dotenv.config({ path: path.resolve(process.cwd(), 'services/api/.env') });
   dotenv.config({ path: path.resolve(process.cwd(), '.env') });
@@ -27,7 +30,8 @@ const envSchema = z.object({
   REFRESH_TOKEN_EXPIRES_DAYS: z.coerce.number().default(30),
   DOCTOR_INVITATION_SECRET: z.string().trim().min(32, 'DOCTOR_INVITATION_SECRET must be at least 32 characters long').default('aarogyadamu_doctor_invitation_secret_2026_dev_only'),
   DOCTOR_INVITATION_ADMIN_KEY: z.string().trim().min(32, 'DOCTOR_INVITATION_ADMIN_KEY must be at least 32 characters long').default('aarogyadamu_doctor_invitation_admin_key_2026_dev_only'),
-  EMAIL_PROVIDER: z.enum(['disabled', 'resend']).default('disabled'),
+  EMAIL_PROVIDER: z.enum(['disabled', 'resend', 'local_sink']).default('disabled'),
+  LOCAL_PILOT_MODE: z.string().default('false').transform((val) => val === 'true'),
   RESEND_API_KEY: z.string().optional().transform((value) => value?.trim() || undefined),
   EMAIL_FROM: z.string().optional().transform((value) => value?.trim() || undefined).pipe(z.string().email().optional()),
   WEB_APP_URL: z.string().url().default('http://localhost:5173'),
@@ -82,6 +86,13 @@ const envSchema = z.object({
   }
 
   // 2. Email provider validation
+  if (config.EMAIL_PROVIDER === 'local_sink' && (config.NODE_ENV !== 'development' || config.APP_ENV !== 'development')) {
+    context.addIssue({
+      code: 'custom',
+      path: ['EMAIL_PROVIDER'],
+      message: 'EMAIL_PROVIDER=local_sink is strictly restricted to NODE_ENV=development and APP_ENV=development.',
+    });
+  }
   if (config.EMAIL_PROVIDER === 'resend' && (!config.RESEND_API_KEY || !config.EMAIL_FROM)) {
     context.addIssue({
       code: 'custom',

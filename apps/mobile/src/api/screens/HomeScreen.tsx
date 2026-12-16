@@ -39,7 +39,11 @@ export default function HomeScreen({ navigation }: any) {
         mobileApiFetch<any>('/observations'),
       ]);
 
-      setProfile(dashRes.profile);
+      setProfile({
+        ...dashRes.profile,
+        diabetesType: dashRes.profile?.diabetesType || 'UNKNOWN',
+        diagnosisYear: dashRes.profile?.diagnosisYear ?? 'Not recorded',
+      });
       setTasks(dashRes.pendingTasks || []);
       const liveObs = obsRes.observations || [];
       setObservations(liveObs);
@@ -94,7 +98,7 @@ export default function HomeScreen({ navigation }: any) {
           <Text style={styles.greeting}>Welcome back,</Text>
           <Text style={styles.patientName}>{profile?.fullName || 'Patient'}</Text>
           <Text style={styles.conditionSubtext}>
-            {(profile?.diabetesType || 'TYPE_2_DIABETES').replace(/_/g, ' ')} • Diagnosed {profile?.diagnosisYear || '2021'}
+            {(profile?.diabetesType && profile.diabetesType !== 'UNKNOWN' ? profile.diabetesType : 'Not recorded').replace(/_/g, ' ')} • Diagnosed {profile?.diagnosisYear ?? 'Not recorded'}
           </Text>
         </View>
 

@@ -3,27 +3,26 @@
  * Validates mapping accuracy, LOINC & UCUM coding, schema conformance, bundles, and OperationOutcome.
  */
 
+import { LOINC_CODES } from '@aarogyadamu/contracts';
+import { createPatientRecordBundle, createSearchsetBundle } from '../fhir/bundle';
 import {
-  mapToFhirPatient,
-  mapToFhirPractitioner,
-  mapToFhirRelatedPerson,
-  mapToFhirObservation,
-  mapToFhirCondition,
-  mapToFhirCarePlan,
-  mapToFhirGoal,
-  mapToFhirTask,
-  mapToFhirMedicationRequest,
-  mapToFhirMedicationStatement,
-  mapToFhirEncounter,
-  mapToFhirDiagnosticReport,
-  mapToFhirDocumentReference,
-  mapToFhirConsent,
-  mapToFhirCommunication,
-  mapToFhirAuditEvent,
+    mapToFhirAuditEvent,
+    mapToFhirCarePlan,
+    mapToFhirCondition,
+    mapToFhirConsent,
+    mapToFhirDiagnosticReport,
+    mapToFhirDocumentReference,
+    mapToFhirEncounter,
+    mapToFhirGoal,
+    mapToFhirMedicationRequest,
+    mapToFhirMedicationStatement,
+    mapToFhirObservation,
+    mapToFhirPatient,
+    mapToFhirPractitioner,
+    mapToFhirRelatedPerson,
+    mapToFhirTask
 } from '../fhir/mapper';
-import { validateFhirResource, createOperationOutcome } from '../fhir/validator';
-import { createSearchsetBundle, createPatientRecordBundle } from '../fhir/bundle';
-import { LOINC_CODES, resolveLoincCoding, toCanonicalUcum } from '@aarogyadamu/contracts';
+import { validateFhirResource } from '../fhir/validator';
 
 describe('HL7 FHIR R4 (v4.0.1) Healthcare Interoperability & Conformance Suite', () => {
   const mockPatientId = 'patient-uuid-12345';
@@ -298,6 +297,7 @@ describe('HL7 FHIR R4 (v4.0.1) Healthcare Interoperability & Conformance Suite',
         diabetesType: 'TYPE_2_DIABETES',
         diagnosisYear: 2021,
       });
+      if (!condition) throw new Error('Expected a Condition for an explicitly recorded diabetes diagnosis');
 
       expect(condition.resourceType).toBe('Condition');
       expect(condition.clinicalStatus?.coding?.[0].code).toBe('active');
@@ -309,6 +309,11 @@ describe('HL7 FHIR R4 (v4.0.1) Healthcare Interoperability & Conformance Suite',
 
       const validation = validateFhirResource(condition);
       expect(validation.valid).toBe(true);
+    });
+
+    it('does not infer a diabetes Condition when the profile has no recorded diabetes type', () => {
+      expect(mapToFhirCondition(mockPatientId)).toBeNull();
+      expect(mapToFhirCondition(mockPatientId, { diabetesType: 'UNKNOWN' })).toBeNull();
     });
   });
 
@@ -549,14 +554,13 @@ describe('HL7 FHIR R4 (v4.0.1) Healthcare Interoperability & Conformance Suite',
         unit: 'mg/dL',
       });
 
-      const bundle = createPatientRecordBundle(mockPatientId, [patient, condition, obs]);
+      const bundle = createPatientRecordBundle(mockPatientId, [patient, ...(condition ? [condition] : []), obs]);
 
       expect(bundle.resourceType).toBe('Bundle');
       expect(bundle.type).toBe('collection');
-      expect(bundle.total).toBe(3);
+      expect(bundle.total).toBe(2);
       expect(bundle.entry?.map((e) => e.resource?.resourceType)).toEqual([
         'Patient',
-        'Condition',
         'Observation',
       ]);
       expect(validateFhirResource(bundle).valid).toBe(true);

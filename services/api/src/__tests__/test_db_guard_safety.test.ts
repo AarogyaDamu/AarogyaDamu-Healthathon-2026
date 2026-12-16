@@ -3,6 +3,9 @@ const {
   assertSafeTestDatabase,
   validateDatabaseUrl,
 } = require('../../scripts/test-db-guard.cjs');
+const {
+  assertSafeEvaluationTarget,
+} = require('../../scripts/eval-reset-guard.cjs');
 
 describe('Database Safety Guard Verification', () => {
   const validBaseEnv = {
@@ -88,6 +91,79 @@ describe('Database Safety Guard Verification', () => {
 
     it('rejects invalid or special characters in database name', () => {
       expect(() => validateDatabaseUrl('postgresql://u:p@localhost:5432/bad;drop_table_test')).toThrow();
+    });
+  });
+
+  describe('assertSafeEvaluationTarget restoration safety gates', () => {
+    it('accepts isolated local test target and properly validated staging target', () => {
+      expect(() =>
+        assertSafeEvaluationTarget({
+          env: { APP_ENV: 'test', NODE_ENV: 'test' },
+          databaseUrl: 'postgresql://aarogyadamu_app:secret@127.0.0.1:55432/aarogyadamu_test',
+          actualDatabaseName: 'aarogyadamu_test',
+          actualRoleName: 'aarogyadamu_app',
+        }),
+      ).not.toThrow();
+
+      expect(() =>
+        assertSafeEvaluationTarget({
+          env: {
+            APP_ENV: 'staging',
+            NODE_ENV: 'production',
+            EXPECTED_NEON_ENDPOINT: 'ep-demo.ap-southeast-1.aws.neon.tech',
+            EXPECTED_EVALUATION_DB: 'aarogyadamu_release_demo',
+          },
+          databaseUrl:
+            'postgresql://aarogyadamu_app:secret@ep-demo-pooler.ap-southeast-1.aws.neon.tech/aarogyadamu_release_demo?sslmode=require',
+          actualDatabaseName: 'aarogyadamu_release_demo',
+          actualRoleName: 'aarogyadamu_app',
+          resetTransient: true,
+          confirmDisposableFlag: true,
+        }),
+      ).not.toThrow();
+    });
+
+    it('refuses production, healthathon, dev, superuser/BYPASSRLS, and unconfirmed transient resets', () => {
+      expect(() =>
+        assertSafeEvaluationTarget({
+          env: { APP_ENV: 'production', NODE_ENV: 'production' },
+          databaseUrl: 'postgresql://u:p@ep-demo-pooler.ap-southeast-1.aws.neon.tech/aarogyadamu_release_demo',
+          actualDatabaseName: 'aarogyadamu_release_demo',
+        }),
+      ).toThrow(/APP_ENV=production/i);
+
+      expect(() =>
+        assertSafeEvaluationTarget({
+          env: {
+            APP_ENV: 'staging',
+            NODE_ENV: 'production',
+            EXPECTED_NEON_ENDPOINT: 'ep-demo.ap-southeast-1.aws.neon.tech',
+            EXPECTED_EVALUATION_DB: 'aarogyadamu_healthathon',
+          },
+          databaseUrl: 'postgresql://u:p@ep-demo-pooler.ap-southeast-1.aws.neon.tech/aarogyadamu_healthathon',
+          actualDatabaseName: 'aarogyadamu_healthathon',
+        }),
+      ).toThrow(/prohibited identifier 'healthathon'/i);
+
+      expect(() =>
+        assertSafeEvaluationTarget({
+          env: { APP_ENV: 'test', NODE_ENV: 'test' },
+          databaseUrl: 'postgresql://postgres:p@127.0.0.1:55432/aarogyadamu_test',
+          actualDatabaseName: 'aarogyadamu_test',
+          actualRoleName: 'postgres',
+          isSuperuser: true,
+        }),
+      ).toThrow(/superuser or BYPASSRLS/i);
+
+      expect(() =>
+        assertSafeEvaluationTarget({
+          env: { APP_ENV: 'test', NODE_ENV: 'test' },
+          databaseUrl: 'postgresql://aarogyadamu_app:p@127.0.0.1:55432/aarogyadamu_test',
+          actualDatabaseName: 'aarogyadamu_test',
+          resetTransient: true,
+          confirmDisposableFlag: false,
+        }),
+      ).toThrow(/--confirm-disposable-eval-reset/i);
     });
   });
 });

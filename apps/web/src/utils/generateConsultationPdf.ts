@@ -61,7 +61,7 @@ export function exportConsultationSummaryPdf(payload: ConsultationPdfPayload): v
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(18);
   doc.setTextColor(15, 23, 42); // slate-900
-  doc.text('AarogyaDamu: Doctor Visit Report', 14, cursorY);
+  doc.text('Diabetes Care: Doctor Visit Report', 14, cursorY);
 
   cursorY += 6;
   doc.setFont('helvetica', 'normal');
@@ -87,7 +87,7 @@ export function exportConsultationSummaryPdf(payload: ConsultationPdfPayload): v
   doc.text('1. Patient Information', 14, cursorY);
 
   cursorY += 3;
-  const conditionDisplay = (profile.diabetesType || 'TYPE_2_DIABETES')
+  const conditionDisplay = (profile.diabetesType && profile.diabetesType !== 'UNKNOWN' ? profile.diabetesType : 'Not recorded')
     .replace(/_/g, ' ')
     .toLowerCase()
     .replace(/\b\w/g, (c: string) => c.toUpperCase());
@@ -260,5 +260,5 @@ export function exportConsultationSummaryPdf(payload: ConsultationPdfPayload): v
   );
 
   const todayStr = new Date().toISOString().split('T')[0];
-  doc.save(`AarogyaDamu_Doctor_Report_${todayStr}.pdf`);
+  doc.save(`Diabetes_Care_Doctor_Report_${todayStr}.pdf`);
 }

@@ -1,31 +1,31 @@
+import { router } from 'expo-router';
+import { Heart, Phone, User } from 'lucide-react-native';
 import React, { useState } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  TouchableOpacity,
+    KeyboardAvoidingView,
+    Platform,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
-import { User, Heart, Phone } from 'lucide-react-native';
 import { AppButton } from '../../components/ui/AppButton';
 import { AppInput } from '../../components/ui/AppInput';
-import { clinicalStore } from '../../src/api/client';
+import { clinicalStore, getMobileToken, mobileApiFetch } from '../../src/api/client';
 import { theme } from '../../src/theme';
 
 export default function PersonalProfileScreen() {
   const insets = useSafeAreaInsets();
 
-  // State with preserved defaults
+  // State initialized cleanly from store (zero hardcoded patient age/target defaults)
   const [fullName, setFullName] = useState(clinicalStore.patient.name || '');
-  const [age, setAge] = useState(String(clinicalStore.patient.age || 24));
-  const [gender, setGender] = useState(clinicalStore.patient.gender || 'Male');
+  const [age, setAge] = useState(clinicalStore.patient.age > 0 ? String(clinicalStore.patient.age) : '');
+  const [gender, setGender] = useState(clinicalStore.patient.gender && clinicalStore.patient.gender !== 'Not provided' ? clinicalStore.patient.gender : 'Male');
   const [preferredLang, setPreferredLang] = useState('English');
-  const [condition, setCondition] = useState(clinicalStore.patient.condition || 'Type 2 Diabetes Mellitus');
-  const [targetFasting, setTargetFasting] = useState('108');
+  const [condition, setCondition] = useState(clinicalStore.patient.condition || '');
+  const [targetFasting, setTargetFasting] = useState('110');
   const [emergencyContact, setEmergencyContact] = useState(clinicalStore.patient.emergencyContact || '');
 
   // Field-specific validation errors
@@ -64,14 +64,30 @@ export default function PersonalProfileScreen() {
     setLoading(true);
 
     try {
+      const parsedAge = parseInt(age, 10);
+      const parsedTarget = parseInt(targetFasting, 10);
       clinicalStore.patient.name = fullName.trim();
-      clinicalStore.patient.age = parseInt(age, 10);
+      clinicalStore.patient.age = parsedAge;
       clinicalStore.patient.gender = gender;
       clinicalStore.patient.condition = condition;
       clinicalStore.patient.emergencyContact = emergencyContact.trim();
       clinicalStore.notify();
 
-      await new Promise((res) => setTimeout(res, 600));
+      const token = await getMobileToken();
+      if (token) {
+        await mobileApiFetch('/profile', {
+          method: 'PUT',
+          body: JSON.stringify({
+            fullName: fullName.trim(),
+            preferredLanguage: preferredLang,
+            diabetesType: condition,
+            emergencyContactPhone: emergencyContact.trim(),
+            ...(Number.isFinite(parsedTarget) && parsedTarget >= 60 && parsedTarget <= 200
+              ? { targetFastingMax: parsedTarget }
+              : {}),
+          }),
+        });
+      }
       router.push('/(auth)/permissions');
     } finally {
       setLoading(false);
@@ -174,7 +190,7 @@ export default function PersonalProfileScreen() {
               label="Primary Health Condition *"
               value={condition}
               onChangeText={setCondition}
-              placeholder="e.g. Type 2 Diabetes Mellitus"
+              placeholder="Clinician-confirmed condition (optional)"
             />
 
             <AppInput

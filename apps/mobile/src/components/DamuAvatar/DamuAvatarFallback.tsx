@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+﻿import React, { useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, Animated } from 'react-native';
 import { DamuSceneMode } from './damuScene';
 
@@ -167,14 +167,15 @@ const styles = StyleSheet.create({
   container: {
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
+    overflow: 'visible',
   },
   characterContainer: {
     width: 200,
-    height: 200,
+    height: 220,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+    overflow: 'visible',
   },
   shadow: {
     position: 'absolute',
@@ -270,7 +271,7 @@ const styles = StyleSheet.create({
     height: 130,
     backgroundColor: '#c95410',
     borderRadius: 70,
-    marginTop: 38,
+    marginTop: 28,
     alignItems: 'center',
     position: 'relative',
     overflow: 'hidden',

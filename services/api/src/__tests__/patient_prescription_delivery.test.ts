@@ -1,7 +1,7 @@
-import request from 'supertest';
-import { app, prisma } from '../server';
 import bcrypt from 'bcryptjs';
+import request from 'supertest';
 import { withTenantTransaction } from '../db/tenantContext';
+import { app, prisma } from '../server';
 
 describe('AarogyaDamu: End-to-End Clinical Consultation & Patient Prescription Delivery Suite', () => {
   let patientA: { id: string; email: string; token: string; fullName: string };
@@ -10,6 +10,7 @@ describe('AarogyaDamu: End-to-End Clinical Consultation & Patient Prescription D
   let practice: { id: string };
   let appointment: { id: string };
   let finalizedPrescriptionNoteId: string;
+  let issuedPrescriptionId: string;
 
   beforeAll(async () => {
     const passwordHash = await bcrypt.hash('SecureClinPass123!', 8);
@@ -181,6 +182,45 @@ describe('AarogyaDamu: End-to-End Clinical Consultation & Patient Prescription D
     expect(updatedAppt?.status).toBe('COMPLETED');
   });
 
+  test('issued prescription is persisted in the patient Health Vault and produces a private PDF', async () => {
+    const issued = await prisma.prescription.findFirst({
+      where: { patientId: patientA.id, doctorId: doctor.id, status: 'ISSUED' },
+      orderBy: { issuedAt: 'desc' },
+    });
+    expect(issued).toBeTruthy();
+    if (!issued) throw new Error('Expected the clinician-issued synthetic prescription.');
+    issuedPrescriptionId = issued.id;
+
+    const document = await prisma.healthDocument.findUnique({ where: { id: issued.healthDocumentId! } });
+    expect(document).toMatchObject({ userId: patientA.id, category: 'PRESCRIPTION', mimeType: 'application/pdf' });
+    expect(document?.fileSizeBytes).toBeGreaterThan(0);
+
+    const medicationResponse = await request(app)
+      .get('/api/medications?status=ACTIVE')
+      .set('Authorization', `Bearer ${patientA.token}`);
+    expect(medicationResponse.status).toBe(200);
+    expect(medicationResponse.body.medications.some((medication: any) => medication.medicineName.includes('Metformin'))).toBe(true);
+
+    const documentResponse = await request(app)
+      .get('/api/documents')
+      .set('Authorization', `Bearer ${patientA.token}`);
+    expect(documentResponse.status).toBe(200);
+    expect(documentResponse.body.documents.some((item: any) => item.id === document?.id && item.category === 'PRESCRIPTION')).toBe(true);
+
+    const pdfResponse = await request(app)
+      .get(`/api/prescriptions/${issued.id}/pdf`)
+      .set('Authorization', `Bearer ${patientA.token}`);
+    expect(pdfResponse.status).toBe(200);
+    expect(pdfResponse.headers['content-type']).toMatch(/application\/pdf/);
+    expect(Buffer.from(pdfResponse.body).subarray(0, 4).toString()).toBe('%PDF');
+    expect(pdfResponse.body.length).toBeGreaterThan(500);
+
+    const unauthorizedPdf = await request(app)
+      .get(`/api/prescriptions/${issued.id}/pdf`)
+      .set('Authorization', `Bearer ${patientB.token}`);
+    expect(unauthorizedPdf.status).toBe(403);
+  });
+
   // Scenario 2: Patient retrieves issued prescriptions
   test('2. Patient retrieves newly issued prescription via GET /api/consultations/prescriptions', async () => {
     const res = await request(app)
@@ -194,7 +234,7 @@ describe('AarogyaDamu: End-to-End Clinical Consultation & Patient Prescription D
 
     const rx = res.body.prescriptions.find((p: any) => p.id === finalizedPrescriptionNoteId);
     expect(rx).toBeDefined();
-    expect(rx.prescriptionReference).toMatch(/^RX-[A-Z0-9]{8}$/);
+    expect(rx.prescriptionReference).toMatch(/^RX-\d{8}-[A-F0-9]{6}$/);
     expect(rx.status).toBe('ISSUED');
     expect(rx.doctor.name).toBe(doctor.fullName);
     expect(rx.medications.length).toBe(2);

@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, StyleSheet, Platform } from 'react-native';
+import { View, Text, StyleSheet, Platform } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -7,10 +7,19 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ToastProvider } from '../components/ui/ToastProvider';
 
 export default function RootLayout() {
+  const isLocalPilot = process.env.EXPO_PUBLIC_LOCAL_PILOT === 'true';
+
   const content = (
     <SafeAreaProvider>
       <ToastProvider>
         <StatusBar style="dark" />
+        {isLocalPilot && (
+          <View style={styles.localPilotBanner}>
+            <Text style={styles.localPilotText}>
+              LOCAL PILOT / TEST DATA ONLY — Not for real patient records
+            </Text>
+          </View>
+        )}
         <Stack
           screenOptions={{
             headerShown: false,
@@ -61,5 +70,18 @@ const styles = StyleSheet.create({
     shadowRadius: 24,
     elevation: 10,
     overflow: 'hidden',
+  },
+  localPilotBanner: {
+    backgroundColor: '#f59e0b',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  localPilotText: {
+    color: '#0f172a',
+    fontSize: 11,
+    fontWeight: '700',
+    textAlign: 'center',
   },
 });

@@ -4,24 +4,50 @@ import { Prisma, PrismaClient, User } from '@prisma/client';
 import { env } from '../config/env';
 import { runWithTenantContext } from '../db/tenantContext';
 
-const REFRESH_SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+function getRefreshSessionLifetimeMs(): number {
+  return env.REFRESH_TOKEN_EXPIRES_DAYS * 24 * 60 * 60 * 1000;
+}
 
 export function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
+export class TokenIssuanceError extends Error {
+  public readonly code = 'TOKEN_ISSUANCE_FAILURE';
+  constructor(message = 'Failed to issue access token') {
+    super(message);
+    this.name = 'TokenIssuanceError';
+  }
+}
+
+export class SessionCreationError extends Error {
+  public readonly code = 'SESSION_CREATION_FAILURE';
+  constructor(message = 'Failed to persist auth session') {
+    super(message);
+    this.name = 'SessionCreationError';
+  }
+}
+
 function createAccessToken(user: Pick<User, 'id' | 'email' | 'isSyntheticDemo' | 'isClinician'>, sessionId: string): string {
-  return jwt.sign(
-    {
-      id: user.id,
-      email: user.email,
-      isSyntheticDemo: user.isSyntheticDemo,
-      isClinician: user.isClinician,
-      sessionId,
-    },
-    env.JWT_SECRET,
-    { expiresIn: env.JWT_EXPIRES_IN as any }
-  );
+  try {
+    return jwt.sign(
+      {
+        id: user.id,
+        email: user.email,
+        isSyntheticDemo: user.isSyntheticDemo,
+        isClinician: user.isClinician,
+        sessionId,
+      },
+      env.JWT_SECRET,
+      {
+        expiresIn: env.JWT_EXPIRES_IN as any,
+        issuer: env.JWT_ISSUER,
+        audience: env.JWT_AUDIENCE,
+      }
+    );
+  } catch (err: any) {
+    throw new TokenIssuanceError(err?.message || 'Unable to sign authentication token');
+  }
 }
 
 export async function createAuthSessionInTransaction(
@@ -30,16 +56,20 @@ export async function createAuthSessionInTransaction(
 ): Promise<{ token: string; refreshToken: string }> {
   const sessionId = randomBytes(16).toString('hex');
   const refreshToken = randomBytes(32).toString('base64url');
-  const expiresAt = new Date(Date.now() + REFRESH_SESSION_LIFETIME_MS);
+  const expiresAt = new Date(Date.now() + getRefreshSessionLifetimeMs());
 
-  await tx.authSession.create({
-    data: {
-      id: sessionId,
-      userId: user.id,
-      expiresAt,
-      tokens: { create: { tokenHash: hashToken(refreshToken), expiresAt } },
-    },
-  });
+  try {
+    await tx.authSession.create({
+      data: {
+        id: sessionId,
+        userId: user.id,
+        expiresAt,
+        tokens: { create: { tokenHash: hashToken(refreshToken), expiresAt } },
+      },
+    });
+  } catch (err: any) {
+    throw new SessionCreationError(err?.message || 'Unable to create auth session');
+  }
 
   return { token: createAccessToken(user, sessionId), refreshToken };
 }
@@ -51,7 +81,7 @@ export async function createAuthSession(
   return runWithTenantContext({ userId: user.id }, async () => {
     const sessionId = randomBytes(16).toString('hex');
     const refreshToken = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(Date.now() + REFRESH_SESSION_LIFETIME_MS);
+    const expiresAt = new Date(Date.now() + getRefreshSessionLifetimeMs());
 
     await prisma.authSession.create({
       data: {

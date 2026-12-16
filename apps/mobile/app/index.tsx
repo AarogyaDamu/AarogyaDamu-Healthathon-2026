@@ -12,92 +12,78 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import { getMobileOnboardingCompleted } from '../src/api/client';
+import { trackAppStartupTelemetry } from '../src/api/monitoring';
 import { theme } from '../src/theme';
 
-const damuArtwork = require('../assets/damu.png');
+const brandMarkArtwork = require('../assets/brand/mark_primary_gradient_512.png');
 const TOKEN_KEY = 'aarogyadamu_mobile_jwt';
 
 const logoImageStyle: ImageStyle = {
-  width: 104,
-  height: 104,
-  borderRadius: 52,
+  width: 88,
+  height: 88,
 };
 
 export default function IndexScreen() {
   const fadeAnim = useRef(new Animated.Value(0)).current;
-  const scaleAnim = useRef(new Animated.Value(0.92)).current;
+  const scaleAnim = useRef(new Animated.Value(0.95)).current;
 
   useEffect(() => {
     let cancelled = false;
-    let routeTimer: ReturnType<typeof setTimeout> | undefined;
 
     const animation = Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 800,
+        duration: 180,
         useNativeDriver: true,
       }),
 
       Animated.spring(scaleAnim, {
         toValue: 1,
-        friction: 7,
-        tension: 40,
+        friction: 8,
+        tension: 70,
         useNativeDriver: true,
       }),
     ]);
 
     animation.start();
 
-    const scheduleRoute = (
-      path: '/session-router' | '/(auth)/welcome' | '/(auth)/auth',
-    ) => {
-      routeTimer = setTimeout(() => {
-        if (!cancelled) {
-          router.replace(path);
-        }
-      }, 1200);
-    };
-
     const checkSessionAndRoute = async () => {
       try {
-        let token: string | null = null;
-
-        if (Platform.OS === 'web') {
-          if (typeof localStorage !== 'undefined') {
-            token = localStorage.getItem(TOKEN_KEY);
+        const readToken = async (): Promise<string | null> => {
+          if (Platform.OS === 'web') {
+            return typeof localStorage !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
           }
-        } else {
-          token = await SecureStore.getItemAsync(TOKEN_KEY);
-        }
+          return SecureStore.getItemAsync(TOKEN_KEY);
+        };
 
-        const onboardingCompleted = await getMobileOnboardingCompleted();
+        const [token, onboardingCompleted] = await Promise.all([
+          readToken(),
+          getMobileOnboardingCompleted(),
+        ]);
 
         if (cancelled) {
           return;
         }
 
         if (token) {
-          scheduleRoute('/session-router');
+          router.replace('/session-router');
           return;
         }
 
-        scheduleRoute(onboardingCompleted ? '/(auth)/auth' : '/(auth)/welcome');
+        router.replace(onboardingCompleted ? '/(auth)/auth' : '/(auth)/welcome');
       } catch {
         if (!cancelled) {
-          scheduleRoute('/(auth)/welcome');
+          router.replace('/(auth)/welcome');
         }
       }
     };
 
+    void trackAppStartupTelemetry();
     void checkSessionAndRoute();
 
     return () => {
       cancelled = true;
       animation.stop();
-
-      if (routeTimer !== undefined) {
-        clearTimeout(routeTimer);
-      }
     };
   }, [fadeAnim, scaleAnim]);
 
@@ -114,18 +100,18 @@ export default function IndexScreen() {
       >
         <View style={styles.logoBadge}>
           <Image
-            source={damuArtwork}
+            source={brandMarkArtwork}
             style={logoImageStyle}
             resizeMode="contain"
             accessible
-            accessibilityLabel="AarogyaDamu mascot"
+            accessibilityLabel="Diabetes Care logo"
           />
         </View>
 
-        <Text style={styles.title}>AarogyaDamu</Text>
+        <Text style={styles.title}>Diabetes Care</Text>
 
         <Text style={styles.subtitle}>
-          Your Complete Diabetes Health Companion
+          Your Personal Diabetes Management Companion
         </Text>
       </Animated.View>
     </SafeAreaView>
@@ -146,12 +132,12 @@ const styles = StyleSheet.create({
   },
 
   logoBadge: {
-    width: 124,
-    height: 124,
-    borderRadius: 62,
-    backgroundColor: theme.colors.mascotCream,
-    borderWidth: 2,
-    borderColor: 'rgba(201, 84, 16, 0.15)',
+    width: 120,
+    height: 120,
+    borderRadius: 32,
+    backgroundColor: theme.colors.white,
+    borderWidth: 1.5,
+    borderColor: theme.colors.primaryBorder,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: theme.spacing.lg,

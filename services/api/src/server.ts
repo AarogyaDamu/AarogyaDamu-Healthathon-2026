@@ -20,9 +20,22 @@ import {
   savePrivateFile,
 } from './services/storageService';
 import { getConfiguredSarvamApiKey, SarvamOcrService } from './services/sarvamOcrService';
-import { createAuthSession, createAuthSessionInTransaction, hashToken, revokeAllAuthSessions, revokeAuthSession, rotateRefreshToken } from './services/authSessions';
+import {
+  createAuthSession,
+  createAuthSessionInTransaction,
+  hashToken,
+  revokeAllAuthSessions,
+  revokeAuthSession,
+  rotateRefreshToken,
+  SessionCreationError,
+  TokenIssuanceError,
+} from './services/authSessions';
 import { runWithTenantContext, preserveTenantContext, withTenantTransaction } from './db/tenantContext';
-import { EmailDeliveryError, sendPasswordResetEmail } from './services/emailService';
+import {
+  EmailDeliveryError,
+  readLocalMailSinkMessages,
+  sendPasswordResetEmail,
+} from './services/emailService';
 import { createRateLimitStore } from './services/rateLimitStore';
 import coordinationRouter from './routes/coordination.routes';
 import consentRouter from './routes/caregivers.routes';
@@ -53,6 +66,11 @@ import { getAllFeatureFlags, setFeatureFlag } from './features/featureFlags';
 import { submitAgentProposal, reviewAgentProposal } from './ai/safety/approvalManager';
 import { ensureStagingDemoDoctor } from './services/stagingDemoSeed';
 import { prisma } from './db/prisma';
+import { emitAuthDiagnostic, resolveRequestSurface } from './audit/authDiagnostics';
+import { recordUsageEvent } from './services/usageMonitoringService';
+import usageMonitoringRouter from './routes/usageMonitoring.routes';
+import { prescriptionsRouter } from './routes/prescriptions.routes';
+import { processPendingOutboxJobs } from './services/notificationOutboxService';
 
 export { prisma } from './db/prisma';
 export const app = express();
@@ -150,7 +168,7 @@ const corsMiddleware = cors({
     return callback(null, false);
   },
   credentials: true,
-  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: [
     'Content-Type',
     'Authorization',
@@ -162,6 +180,8 @@ const corsMiddleware = cors({
     'X-Doctor-Invitation-Admin-Key',
     'X-Aarogyadamu-Environment',
     'X-Request-Id',
+    'X-Client-Surface',
+    'X-Practice-Id',
   ],
   exposedHeaders: [
     'X-CSRF-Token',
@@ -386,20 +406,10 @@ async function inspectDatabaseAndSecurityInvariants(): Promise<{
   );
   const runtimeRoleMatchesExpected = activeUser === 'aarogyadamu_app' && sessionUser === 'aarogyadamu_app';
 
-  // Prove runtime access to _security_vault fails with permission denied (42501),
-  // without relying on has_table_privilege which itself throws 42501 across schema boundaries.
-  let vaultQueryBlocked = false;
-  if (info && !info.has_vault_schema) {
-    try {
-      await prisma.$queryRawUnsafe('SELECT secret FROM _security_vault.rls_signing_key LIMIT 1');
-    } catch (vaultErr: any) {
-      const msg = String(vaultErr?.message || vaultErr || '');
-      if (/42501|permission denied/i.test(msg)) {
-        vaultQueryBlocked = true;
-      }
-    }
-  }
-  const vaultIsolated = Boolean(info && !info.has_vault_schema && vaultQueryBlocked);
+  // The runtime role must not query `_security_vault` at all. The non-invasive
+  // privilege check above is sufficient for recurring readiness probes; the
+  // intentional negative SELECT belongs only in the one-shot hosted preflight.
+  const vaultIsolated = Boolean(info && !info.has_vault_schema);
 
   const unscopedRows = (await prisma.$queryRawUnsafe(
     'SELECT count(*)::int AS unscoped_count FROM public."HealthDocument"',
@@ -425,6 +435,40 @@ async function inspectDatabaseAndSecurityInvariants(): Promise<{
     },
   };
 }
+
+app.get('/api/dev/mail-sink', asyncRoute(async (req: Request, res: Response) => {
+  if (
+    env.NODE_ENV !== 'development' ||
+    env.APP_ENV !== 'development' ||
+    env.EMAIL_PROVIDER !== 'local_sink'
+  ) {
+    res.status(404).json({ error: 'Not found' });
+    return;
+  }
+
+  const providedKey = req.get('x-admin-key') || '';
+  const expectedKey = env.DOCTOR_INVITATION_ADMIN_KEY;
+  const providedBuf = Buffer.from(providedKey, 'utf8');
+  const expectedBuf = Buffer.from(expectedKey, 'utf8');
+  if (
+    providedBuf.length !== expectedBuf.length ||
+    !timingSafeEqual(providedBuf, expectedBuf)
+  ) {
+    res.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+
+  const messages = await readLocalMailSinkMessages();
+  const recipient = typeof req.query.to === 'string' ? req.query.to.trim().toLowerCase() : null;
+  const filtered = recipient
+    ? messages.filter((item) => item.to.toLowerCase() === recipient)
+    : messages;
+  res.json({
+    mode: 'local_sink_dev_only',
+    count: filtered.length,
+    messages: filtered,
+  });
+}));
 
 app.get('/health/ready', async (req: Request, res: Response) => {
   const shouldProbeExternal = req.query.probe === 'true';
@@ -452,9 +496,11 @@ app.get('/health/ready', async (req: Request, res: Response) => {
     const emailStatus =
       env.EMAIL_PROVIDER === 'disabled'
         ? 'disabled'
-        : env.RESEND_API_KEY && env.EMAIL_FROM
-          ? 'configured_unverified'
-          : 'unconfigured';
+        : env.EMAIL_PROVIDER === 'local_sink'
+          ? 'local_sink_dev_only'
+          : env.RESEND_API_KEY && env.EMAIL_FROM
+            ? 'configured_unverified'
+            : 'unconfigured';
 
     const durableStorage = isDurableStorageAvailable();
     const storageStatus = isCloudStorageEnabled()
@@ -485,7 +531,11 @@ app.get('/health/ready', async (req: Request, res: Response) => {
         persistentDocumentStorage: durableStorage,
         temporarySarvamOcr: ocrAvail.sarvamEnabled && ocrAvail.credentialsConfigured,
         publicDoctorRegistration: false,
-        publicPasswordReset: false,
+        publicPasswordReset:
+          env.APP_ENV === 'development' &&
+          env.EMAIL_PROVIDER === 'local_sink' &&
+          env.ALLOW_PUBLIC_PASSWORD_RESET,
+        localPilotMode: env.LOCAL_PILOT_MODE,
       },
       timestamp: new Date().toISOString(),
     };
@@ -980,6 +1030,8 @@ authRouter.post('/doctor/register', async (req: Request, res: Response): Promise
 });
 
 authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response): Promise<void> => {
+  const loginStart = process.hrtime.bigint();
+  const surface = resolveRequestSurface(req);
   try {
     const schema = z.object({
       email: z.string().email().transform((value) => value.trim().toLowerCase()),
@@ -988,37 +1040,134 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
     const { email, password } = schema.parse(req.body);
 
     const dbStart = process.hrtime.bigint();
-    const user = await prisma.user.findUnique({
-      where: { email },
-    });
+    const user = await withTenantTransaction(
+      prisma,
+      { isSystemWorker: true, workerScope: 'LOGIN_WORKER', loginEmail: email },
+      (tx) => tx.user.findUnique({ where: { email } }),
+    );
     const dbLookupMs = Number(process.hrtime.bigint() - dbStart) / 1e6;
 
     const hashStart = process.hrtime.bigint();
     const passwordMatches = user ? await bcrypt.compare(password, user.passwordHash) : false;
     const passwordCheckMs = Number(process.hrtime.bigint() - hashStart) / 1e6;
 
-    if (!user || !passwordMatches) {
+    if (!user) {
+      emitAuthDiagnostic({
+        event: 'ACCOUNT_LOOKUP_MISS',
+        req,
+        subject: email,
+        detailCode: 'USER_NOT_FOUND',
+      });
+      void recordUsageEvent({
+        surface: surface === 'DOCTOR_PORTAL' ? 'DOCTOR_PORTAL' : surface === 'ANDROID_APP' ? 'ANDROID_APP' : 'PATIENT_PORTAL',
+        eventType: 'LOGIN_FAILED',
+        success: false,
+        errorCategory: 'ACCOUNT_LOOKUP_MISS',
+        durationMs: Math.round(Number(process.hrtime.bigint() - loginStart) / 1e6),
+      });
+      res.status(401).json({ error: 'Invalid email or password' });
+      return;
+    }
+
+    if (!passwordMatches) {
+      emitAuthDiagnostic({
+        event: 'PASSWORD_VERIFICATION_FAILURE',
+        req,
+        subject: email,
+        detailCode: 'BCRYPT_MISMATCH',
+      });
+      void recordUsageEvent({
+        surface: user.isClinician ? 'DOCTOR_PORTAL' : surface === 'ANDROID_APP' ? 'ANDROID_APP' : 'PATIENT_PORTAL',
+        eventType: 'LOGIN_FAILED',
+        userId: user.id,
+        success: false,
+        errorCategory: 'PASSWORD_VERIFICATION_FAILURE',
+        durationMs: Math.round(Number(process.hrtime.bigint() - loginStart) / 1e6),
+      });
       res.status(401).json({ error: 'Invalid email or password' });
       return;
     }
 
     if (user.isActive === false) {
+      emitAuthDiagnostic({
+        event: 'ACCOUNT_INACTIVE',
+        req,
+        subject: email,
+        detailCode: 'USER_DEACTIVATED',
+      });
       await recordSecurityEvent('LOGIN_ATTEMPT_DEACTIVATED_USER', req, email);
+      void recordUsageEvent({
+        surface: user.isClinician ? 'DOCTOR_PORTAL' : surface === 'ANDROID_APP' ? 'ANDROID_APP' : 'PATIENT_PORTAL',
+        eventType: 'LOGIN_FAILED',
+        userId: user.id,
+        success: false,
+        errorCategory: 'ACCOUNT_INACTIVE',
+        durationMs: Math.round(Number(process.hrtime.bigint() - loginStart) / 1e6),
+      });
       res.status(403).json({ error: 'Account has been deactivated. Please contact your healthcare administrator.' });
       return;
     }
 
+    if (surface === 'DOCTOR_PORTAL' && !user.isClinician) {
+      emitAuthDiagnostic({
+        event: 'ROLE_VALIDATION_FAILURE',
+        req,
+        subject: email,
+        detailCode: 'PATIENT_ACCOUNT_ON_DOCTOR_PORTAL',
+      });
+    }
+
+    const expectedPracticeId = req.header('x-practice-id')?.trim();
+    if (expectedPracticeId && typeof (prisma as any).practiceMembership?.findFirst === 'function') {
+      const membership = await prisma.practiceMembership.findFirst({
+        where: { userId: user.id, practiceId: expectedPracticeId, isActive: true },
+        select: { practiceId: true },
+      }).catch(() => null);
+      if (!membership) {
+        emitAuthDiagnostic({
+          event: 'TENANT_CONTEXT_MISMATCH',
+          req,
+          subject: email,
+          detailCode: 'PRACTICE_ID_HEADER_MISMATCH',
+        });
+      }
+    }
+
     const txStart = process.hrtime.bigint();
-    const { session, profile } = await withTenantTransaction(prisma, { userId: user.id }, async (tx) => {
-      const p = await tx.patientProfile.findUnique({ where: { userId: user.id } });
-      const s = await createAuthSessionInTransaction(tx, user);
-      return { session: s, profile: p };
-    });
+    let session: { token: string; refreshToken: string };
+    let profile: any;
+    try {
+      const txResult = await withTenantTransaction(prisma, { userId: user.id }, async (tx) => {
+        const p = await tx.patientProfile.findUnique({ where: { userId: user.id } });
+        const s = await createAuthSessionInTransaction(tx, user);
+        return { session: s, profile: p };
+      });
+      session = txResult.session;
+      profile = txResult.profile;
+    } catch (txErr: any) {
+      const event =
+        txErr instanceof TokenIssuanceError || txErr?.code === 'TOKEN_ISSUANCE_FAILURE'
+          ? 'TOKEN_ISSUANCE_FAILURE'
+          : txErr instanceof SessionCreationError || txErr?.code === 'SESSION_CREATION_FAILURE'
+            ? 'SESSION_CREATION_FAILURE'
+            : /context claim|RLS_CONTEXT_SECRET/i.test(String(txErr?.message || ''))
+              ? 'TENANT_CONTEXT_MISMATCH'
+              : 'SESSION_CREATION_FAILURE';
+      emitAuthDiagnostic({
+        event,
+        req,
+        subject: email,
+        detailCode: txErr?.name || 'TX_ERROR',
+        level: 'error',
+      });
+      throw txErr;
+    }
     const sessionTxMs = Number(process.hrtime.bigint() - txStart) / 1e6;
+    const totalLoginMs = Number(process.hrtime.bigint() - loginStart) / 1e6;
 
     if (env.NODE_ENV !== 'test') {
       console.info(
-        `[AUTH_TIMING] requestId=${(req as any).requestId || 'unknown'} dbLookupMs=${dbLookupMs.toFixed(1)} passwordCheckMs=${passwordCheckMs.toFixed(1)} sessionTxMs=${sessionTxMs.toFixed(1)}`,
+        `[AUTH_TIMING] requestId=${(req as any).requestId || 'unknown'} dbLookupMs=${dbLookupMs.toFixed(1)} passwordCheckMs=${passwordCheckMs.toFixed(1)} sessionTxMs=${sessionTxMs.toFixed(1)} totalMs=${totalLoginMs.toFixed(1)}`,
       );
     }
 
@@ -1028,6 +1177,19 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response):
       action: 'USER_LOGIN_SUCCESS',
       entityType: 'User',
       entityId: user.id,
+    });
+
+    const resolvedSurface = user.isClinician
+      ? 'DOCTOR_PORTAL'
+      : surface === 'ANDROID_APP'
+        ? 'ANDROID_APP'
+        : 'PATIENT_PORTAL';
+    void recordUsageEvent({
+      surface: resolvedSurface,
+      eventType: 'LOGIN_SUCCESS',
+      userId: user.id,
+      durationMs: Math.round(totalLoginMs),
+      success: true,
     });
 
     const csrfToken = setAuthCookies(res, session.refreshToken, req);
@@ -1085,8 +1247,8 @@ authRouter.post('/demo-session', async (req: Request, res: Response): Promise<vo
             profile: {
               create: {
                 fullName: 'Ramesh Deshmukh',
-                diabetesType: 'TYPE_2_DIABETES',
-                diagnosisYear: 2021,
+                diabetesType: 'UNKNOWN',
+                diagnosisYear: null,
                 primaryClinician: 'Dr. Rupam Choudhary (Diabetologist)',
                 targetFastingMin: 80,
                 targetFastingMax: 130,
@@ -1169,7 +1331,17 @@ authRouter.post('/refresh', asyncRoute(async (req: Request, res: Response): Prom
 
 authRouter.post('/logout', requireAuth, asyncRoute(async (req: Request, res: Response): Promise<void> => {
   const authUser = (req as AuthenticatedRequest).user!;
+  let sessionDurationMs: number | undefined;
   try {
+    const existingSession = await runWithTenantContext({ userId: authUser.id }, async () =>
+      prisma.authSession?.findFirst?.({
+        where: { id: authUser.sessionId, userId: authUser.id },
+        select: { createdAt: true },
+      }),
+    ).catch(() => null);
+    if (existingSession?.createdAt) {
+      sessionDurationMs = Math.max(0, Date.now() - new Date(existingSession.createdAt).getTime());
+    }
     await revokeAuthSession(prisma, authUser.sessionId, authUser.id);
   } catch (error) {
     console.error('Failed to revoke session on server during logout:', error);
@@ -1185,6 +1357,18 @@ authRouter.post('/logout', requireAuth, asyncRoute(async (req: Request, res: Res
     entityId: authUser.sessionId,
     ipAddress: req.ip,
     userAgent: req.headers['user-agent'],
+  });
+  const reqSurface = resolveRequestSurface(req);
+  void recordUsageEvent({
+    surface: authUser.isClinician
+      ? 'DOCTOR_PORTAL'
+      : reqSurface === 'ANDROID_APP'
+        ? 'ANDROID_APP'
+        : 'PATIENT_PORTAL',
+    eventType: 'LOGOUT',
+    userId: authUser.id,
+    sessionId: authUser.sessionId,
+    durationMs: sessionDurationMs,
   });
   res.json({ success: true });
 }));
@@ -1363,31 +1547,40 @@ authRouter.post('/reset-password', passwordResetCompletionRateLimiter, asyncRout
   }
 
   const passwordHash = await bcrypt.hash(parsed.data.newPassword, 10);
-  const updated = await prisma.$transaction(async (transaction) => {
-    const redeemed = await transaction.passwordResetToken.updateMany({
-      where: { id: reset.id, usedAt: null, expiresAt: { gt: now } },
-      data: { usedAt: now },
-    });
-    if (redeemed.count !== 1) return false;
+  const updated = await runWithTenantContext(
+    {
+      userId: reset.userId,
+      role: reset.user.isClinician ? 'DOCTOR' : 'PATIENT',
+      isSystemWorker: true,
+      workerScope: 'INVITATION_WORKER',
+    },
+    async () =>
+      prisma.$transaction(async (transaction) => {
+        const redeemed = await transaction.passwordResetToken.updateMany({
+          where: { id: reset.id, usedAt: null, expiresAt: { gt: now } },
+          data: { usedAt: now },
+        });
+        if (redeemed.count !== 1) return false;
 
-    await transaction.user.update({
-      where: { id: reset.userId },
-      data: { passwordHash },
-    });
-    await transaction.passwordResetToken.updateMany({
-      where: { userId: reset.userId, usedAt: null },
-      data: { usedAt: now },
-    });
-    await transaction.authSession.updateMany({
-      where: { userId: reset.userId, revokedAt: null },
-      data: { revokedAt: now },
-    });
-    await transaction.refreshToken.updateMany({
-      where: { session: { userId: reset.userId }, revokedAt: null },
-      data: { revokedAt: now },
-    });
-    return true;
-  });
+        await transaction.user.update({
+          where: { id: reset.userId },
+          data: { passwordHash },
+        });
+        await transaction.passwordResetToken.updateMany({
+          where: { userId: reset.userId, usedAt: null },
+          data: { usedAt: now },
+        });
+        await transaction.authSession.updateMany({
+          where: { userId: reset.userId, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        await transaction.refreshToken.updateMany({
+          where: { session: { userId: reset.userId }, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        return true;
+      }),
+  );
 
   if (!updated) {
     res.status(400).json({ error: 'The password reset token is invalid or expired.' });
@@ -1416,29 +1609,49 @@ app.use('/api/auth', authRouter);
 // ==========================================
 app.get('/api/dashboard', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
+    const actor = (req as AuthenticatedRequest).user!;
     const { effectivePatientId } = await resolvePatientContext(req, 'VIEW_OBSERVATIONS');
+    const roleClaim = actor.isClinician ? 'DOCTOR' : 'PATIENT';
 
-    const [patientUser, profile, recentObservations, pendingTasks, nextConsultation] = await Promise.all([
-      prisma.user.findUnique({
-        where: { id: effectivePatientId },
-        select: { id: true, email: true, isClinician: true, isSyntheticDemo: true },
-      }),
-      prisma.patientProfile.findUnique({ where: { userId: effectivePatientId } }),
-      prisma.healthObservation.findMany({
-        where: { userId: effectivePatientId },
-        orderBy: { observedAt: 'desc' },
-        take: 6,
-      }),
-      prisma.careTask.findMany({
-        where: { userId: effectivePatientId, status: 'PENDING' },
-        orderBy: { dueAt: 'asc' },
-        take: 5,
-      }),
-      prisma.consultationPrep.findFirst({
-        where: { userId: effectivePatientId, scheduledAt: { gte: new Date() } },
-        orderBy: { scheduledAt: 'asc' },
-      }),
-    ]);
+    // Execute all 5 dashboard reads inside a single RLS-bound transaction to avoid
+    // 5x BEGIN/xid/set_config/COMMIT connection-pool overhead during patient sign-in.
+    const [patientUser, profile, recentObservations, pendingTasks, nextConsultation] =
+      await withTenantTransaction(
+        prisma,
+        { userId: actor.id, role: roleClaim, patientId: effectivePatientId },
+        async (tx) => {
+          const u = await tx.user.findUnique({
+            where: { id: effectivePatientId },
+            select: { id: true, email: true, isClinician: true, isSyntheticDemo: true },
+          });
+          const p = await tx.patientProfile.findUnique({ where: { userId: effectivePatientId } });
+          const obs = await tx.healthObservation.findMany({
+            where: { userId: effectivePatientId },
+            orderBy: { observedAt: 'desc' },
+            take: 6,
+          });
+          const tasks = await tx.careTask.findMany({
+            where: { userId: effectivePatientId, status: 'PENDING' },
+            orderBy: { dueAt: 'asc' },
+            take: 5,
+          });
+          const consult = await tx.consultationPrep.findFirst({
+            where: { userId: effectivePatientId, scheduledAt: { gte: new Date() } },
+            orderBy: { scheduledAt: 'asc' },
+          });
+          return [u, p, obs, tasks, consult] as const;
+        },
+      );
+
+    if (!actor.isClinician) {
+      const surface = resolveRequestSurface(req);
+      void recordUsageEvent({
+        surface: surface === 'ANDROID_APP' ? 'ANDROID_APP' : 'PATIENT_PORTAL',
+        eventType: 'DASHBOARD_OPENED',
+        userId: actor.id,
+        sessionId: actor.sessionId,
+      });
+    }
 
     res.json({
       user: patientUser,
@@ -1797,6 +2010,17 @@ obsRouter.post('/', requireAuth, async (req: Request, res: Response): Promise<vo
         isCritical: safetyEvaluation.isCritical,
       },
       ipAddress: req.ip,
+    });
+
+    void recordUsageEvent({
+      surface: isClinician
+        ? 'DOCTOR_PORTAL'
+        : resolveRequestSurface(req) === 'ANDROID_APP'
+          ? 'ANDROID_APP'
+          : 'PATIENT_PORTAL',
+      eventType: 'OBSERVATION_ADDED',
+      userId: actorId,
+      metadata: { obsType },
     });
 
     res.status(201).json({
@@ -2234,6 +2458,15 @@ const handleDocumentUpload = async (req: Request, res: Response): Promise<void> 
     }
 
     void processMedicalReportOcr(document.id, effectivePatientId, actorId, req.file);
+    void recordUsageEvent({
+      surface: (req as any).user?.isClinician
+        ? 'DOCTOR_PORTAL'
+        : resolveRequestSurface(req) === 'ANDROID_APP'
+          ? 'ANDROID_APP'
+          : 'PATIENT_PORTAL',
+      eventType: 'REPORT_UPLOADED',
+      userId: actorId,
+    });
     const hasSarvam = getConfiguredSarvamApiKey().length >= 10;
     res.status(202).json({
       document: {
@@ -2294,6 +2527,14 @@ docRouter.get('/', requireAuth, async (req: Request, res: Response): Promise<voi
       },
     });
     const sarvamAvail = SarvamOcrService.getAvailability();
+    const docActor = (req as AuthenticatedRequest).user;
+    if (!docActor?.isClinician) {
+      void recordUsageEvent({
+        surface: resolveRequestSurface(req) === 'ANDROID_APP' ? 'ANDROID_APP' : 'PATIENT_PORTAL',
+        eventType: 'REPORT_VIEWED',
+        userId: docActor?.id,
+      });
+    }
     res.json({
       capabilities: {
         persistentStorageAvailable: isDurableStorageAvailable(),
@@ -2407,6 +2648,16 @@ docRouter.get('/:id/download', requireAuth, async (req: Request, res: Response):
     } catch {
       safeClinicalLog('error', 'Medical report download audit event could not be recorded');
     }
+
+    void recordUsageEvent({
+      surface: actor?.isClinician
+        ? 'DOCTOR_PORTAL'
+        : resolveRequestSurface(req) === 'ANDROID_APP'
+          ? 'ANDROID_APP'
+          : 'PATIENT_PORTAL',
+      eventType: 'REPORT_DOWNLOADED',
+      userId: actor?.id,
+    });
 
     const extensionByMimeType: Record<string, string> = {
       'application/pdf': '.pdf',
@@ -2610,6 +2861,12 @@ docRouter.post('/:id/review', requireAuth, async (req: Request, res: Response): 
       safeClinicalLog('error', 'Medical report review audit event could not be recorded');
     }
 
+    void recordUsageEvent({
+      surface: 'DOCTOR_PORTAL',
+      eventType: 'REPORT_REVIEWED',
+      userId: actor.id,
+    });
+
     res.json({
       success: true,
       message: `Medical report review recorded as ${reviewStatus}.`,
@@ -2690,6 +2947,7 @@ consultRouter.post('/prepare', requireAuth, async (req: Request, res: Response):
 
 app.use('/api/consultations', consultRouter);
 app.use('/api/consultations', consultationsExternalRouter);
+app.use('/api/prescriptions', prescriptionsRouter);
 
 // ==========================================
 // 7. CAREGIVER CONSENTS ROUTER
@@ -3158,8 +3416,8 @@ const handleSaveProfile = async (req: Request, res: Response): Promise<void> => 
         userId,
         fullName: fullName || 'Patient',
         dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null,
-        diabetesType: diabetesType || 'TYPE_2_DIABETES',
-        diagnosisYear: Number(diagnosisYear) || new Date().getFullYear(),
+        diabetesType: diabetesType || 'UNKNOWN',
+        diagnosisYear: diagnosisYear ? Number(diagnosisYear) : null,
         primaryClinician: primaryClinician || 'Unassigned',
         knownAllergies: knownAllergies || 'None documented',
         targetFastingMin: Number(targetFastingMin) || 80,
@@ -3170,7 +3428,7 @@ const handleSaveProfile = async (req: Request, res: Response): Promise<void> => 
         fullName: fullName || undefined,
         dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : undefined,
         diabetesType: diabetesType || undefined,
-        diagnosisYear: diagnosisYear ? Number(diagnosisYear) : undefined,
+        diagnosisYear: diagnosisYear === null ? null : diagnosisYear ? Number(diagnosisYear) : undefined,
         primaryClinician: primaryClinician || undefined,
         knownAllergies: knownAllergies || undefined,
         targetFastingMin: targetFastingMin ? Number(targetFastingMin) : undefined,
@@ -3323,33 +3581,81 @@ app.get('/api/timeline', requireAuth, async (req: Request, res: Response): Promi
 app.get('/api/analytics/longitudinal', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const { effectivePatientId } = await resolvePatientContext(req, 'VIEW_OBSERVATIONS');
-    const obs30 = await prisma.healthObservation.findMany({
-      where: { userId: effectivePatientId, observedAt: { gte: new Date(Date.now() - 30 * 86400000) } },
-    });
+    const now = Date.now();
+    const thirtyDaysAgo = new Date(now - 30 * 86400000);
+    const oneYearAgo = new Date(now - 365 * 86400000);
 
-    const avg = obs30.length ? Math.round(obs30.reduce((s, c) => s + c.numericValue, 0) / obs30.length) : null;
-    const fasting = obs30.filter((o) => o.context === 'FASTING');
-    const postMeal = obs30.filter((o) => o.context === 'POST_MEAL_2HR');
+    const [obs30, preventiveTasks] = await Promise.all([
+      prisma.healthObservation.findMany({
+        where: { userId: effectivePatientId, observedAt: { gte: thirtyDaysAgo } },
+      }),
+      prisma.careTask.findMany({
+        where: {
+          userId: effectivePatientId,
+          OR: [
+            { title: { contains: 'Foot', mode: 'insensitive' } },
+            { title: { contains: 'Retinal', mode: 'insensitive' } },
+            { title: { contains: 'Eye', mode: 'insensitive' } },
+            { title: { contains: 'Microalbumin', mode: 'insensitive' } },
+            { title: { contains: 'UACR', mode: 'insensitive' } },
+          ],
+        },
+        orderBy: { dueAt: 'desc' },
+      }),
+    ]);
+
+    const glucose30 = obs30.filter((o) => o.type === 'BLOOD_GLUCOSE');
+    const avg = glucose30.length
+      ? Math.round(glucose30.reduce((s, c) => s + c.numericValue, 0) / glucose30.length)
+      : null;
+    const fasting = glucose30.filter((o) => o.context === 'FASTING');
+    const postMeal = glucose30.filter((o) => o.context === 'POST_MEAL_2HR');
+
+    const resolveMilestone = (
+      id: string,
+      title: string,
+      description: string,
+      pattern: RegExp,
+    ) => {
+      const matching = preventiveTasks.filter((t) => pattern.test(t.title));
+      const completed = matching.find(
+        (t) => t.status === 'COMPLETED' && t.completedAt && t.completedAt >= oneYearAgo,
+      );
+      if (completed) {
+        return { id, title, description, status: 'COMPLETED', isOverdue: false };
+      }
+      const pending = matching.find((t) => t.status === 'PENDING');
+      if (pending) {
+        return {
+          id,
+          title,
+          description,
+          status: 'DUE',
+          isOverdue: pending.dueAt.getTime() < now,
+        };
+      }
+      return { id, title, description, status: 'NOT_RECORDED', isOverdue: false };
+    };
 
     res.json({
       metrics: {
-        adherenceStreakDays: Math.min(obs30.length, 5),
+        adherenceStreakDays: glucose30.length,
         last30Days: {
           avgOverall: avg,
           avgFasting: fasting.length ? Math.round(fasting.reduce((s, c) => s + c.numericValue, 0) / fasting.length) : null,
           avgPostMeal: postMeal.length ? Math.round(postMeal.reduce((s, c) => s + c.numericValue, 0) / postMeal.length) : null,
-          count: obs30.length,
+          count: glucose30.length,
         },
         last90Days: {
           avgOverall: avg,
           estimatedA1c: avg ? parseFloat(((avg + 46.7) / 28.7).toFixed(1)) : null,
-          count: obs30.length,
+          count: glucose30.length,
         },
       },
       milestones: [
-        { id: 'FOOT_EXAM', title: 'Annual Diabetic Foot Exam', description: 'Screening for neuropathy and circulation.', status: 'DUE', isOverdue: false },
-        { id: 'EYE_EXAM', title: 'Annual Dilated Retinal Exam', description: 'Screening for retinopathy.', status: 'DUE', isOverdue: false },
-        { id: 'KIDNEY_UACR', title: 'Annual Urine Microalbumin (uACR)', description: 'Early detection of nephropathy.', status: 'DUE', isOverdue: false },
+        resolveMilestone('FOOT_EXAM', 'Annual Diabetic Foot Exam', 'Screening for neuropathy and circulation.', /foot/i),
+        resolveMilestone('EYE_EXAM', 'Annual Dilated Retinal Exam', 'Screening for retinopathy.', /retinal|eye/i),
+        resolveMilestone('KIDNEY_UACR', 'Annual Urine Microalbumin (uACR)', 'Early detection of nephropathy.', /microalbumin|uacr|kidney/i),
       ],
     });
   } catch (err: any) {
@@ -3428,6 +3734,7 @@ app.use('/api/cgm', cgmRouter);
 app.use('/api/ocr', sarvamOcrRouter);
 app.use('/api/care-team', careTeamRouter);
 app.use('/api/clinical-review', clinicalReviewRouter);
+app.use('/api/monitoring', usageMonitoringRouter);
 
 app.get('/api/audit-logs', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
@@ -3511,7 +3818,13 @@ if (process.env.NODE_ENV !== 'test') {
     }
 
     const httpServer = app.listen(env.PORT, '0.0.0.0', () => {
-      console.log(`AarogyaDamu Core API running on 0.0.0.0:${env.PORT} [${env.NODE_ENV}/${env.APP_ENV}]`);
+      if (env.NODE_ENV !== 'test') {
+    const outboxTimer = setInterval(() => {
+      void processPendingOutboxJobs().catch(() => {});
+    }, 30000);
+    outboxTimer.unref?.();
+  }
+  console.log(`AarogyaDamu Core API running on 0.0.0.0:${env.PORT} [${env.NODE_ENV}/${env.APP_ENV}]`);
       if (env.ENABLE_AGENT_EXPIRY_WORKER) {
         globalAgentExpiryWorker.start();
       }

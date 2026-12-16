@@ -70,7 +70,7 @@ export default function CaregiverTasksScreen() {
       const perms = patient.permissions || [];
       const canView =
         perms.includes('VIEW_TASKS') ||
-        perms.includes('COMPLETE_TASKS_ON_BEHALF') ||
+    perms.includes('COMPLETE_TASKS_ON_BEHALF') || perms.includes('COMPLETE_TASKS') ||
         perms.includes('MANAGE_TASKS');
 
       if (!canView) {
@@ -128,7 +128,7 @@ export default function CaregiverTasksScreen() {
   };
 
   const canCompleteOnBehalf =
-    (activePatient?.permissions || []).includes('COMPLETE_TASKS_ON_BEHALF') ||
+    (activePatient?.permissions || []).includes('COMPLETE_TASKS_ON_BEHALF') || (activePatient?.permissions || []).includes('COMPLETE_TASKS') ||
     (activePatient?.permissions || []).includes('MANAGE_TASKS');
 
   const filteredTasks = tasks.filter((t) => {

@@ -62,12 +62,12 @@ export const Navbar: FC<NavbarProps> = ({
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
         {/* Brand */}
         <div className="flex items-center gap-2.5 cursor-pointer" onClick={() => onSelectTab('home')}>
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-white font-bold text-base shadow-xs">
-            A
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white border border-teal-200/80 p-1 shadow-xs">
+            <img src="/diabetes_care_logo.svg" alt="Diabetes Care Logo" className="h-6 w-6 object-contain" />
           </div>
           <div>
-            <h1 className="text-sm font-bold text-slate-900 leading-tight">AarogyaDamu</h1>
-            <p className="text-[11px] text-teal-700 font-medium">Care Companion</p>
+            <h1 className="text-sm font-bold text-slate-900 leading-tight">Diabetes Care</h1>
+            <p className="text-[11px] text-teal-700 font-medium">Your Personal Diabetes Management Companion</p>
           </div>
         </div>
 

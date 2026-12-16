@@ -379,6 +379,23 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
   // 2. Authentication Endpoint (POST /api/auth/login)
   // =========================================================================
   describe('2. Authentication Flow for Doctor, Patient, and Caregiver', () => {
+    const spyLoginTransactions = () =>
+      jest.spyOn(prisma, '$transaction').mockImplementation(async (arg: any) => {
+        if (typeof arg === 'function') {
+          return arg({
+            $queryRawUnsafe: jest.fn().mockResolvedValue([{ xid: '100', pid: 4242 }]),
+            $executeRawUnsafe: jest.fn().mockResolvedValue(1),
+            user: prisma.user,
+            patientProfile: prisma.patientProfile,
+            authSession: prisma.authSession,
+            refreshToken: prisma.refreshToken,
+            auditLog: prisma.auditLog,
+            securityAuditEvent: prisma.securityAuditEvent,
+          });
+        }
+        return [];
+      });
+
     test('succeeds for valid demo doctor credentials and returns clinician session', async () => {
       const mockDoctor = {
         id: 'doctor-uuid-1234',
@@ -404,17 +421,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
       } as any);
       jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
       jest.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as any);
-      jest.spyOn(prisma, '$transaction').mockImplementationOnce(async (arg: any) => {
-        if (typeof arg === 'function') {
-          return arg({
-            $queryRawUnsafe: jest.fn().mockResolvedValue([{ xid: '100', pid: 4242 }]),
-            $executeRawUnsafe: jest.fn().mockResolvedValue(1),
-            patientProfile: prisma.patientProfile,
-            authSession: prisma.authSession,
-          });
-        }
-        return [];
-      });
+      spyLoginTransactions();
 
       const res = await request(app)
         .post('/api/auth/login')
@@ -464,17 +471,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
       } as any);
       jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
       jest.spyOn(prisma.auditLog, 'create').mockResolvedValue({} as any);
-      jest.spyOn(prisma, '$transaction').mockImplementationOnce(async (arg: any) => {
-        if (typeof arg === 'function') {
-          return arg({
-            $queryRawUnsafe: jest.fn().mockResolvedValue([{ xid: '101', pid: 4242 }]),
-            $executeRawUnsafe: jest.fn().mockResolvedValue(1),
-            patientProfile: prisma.patientProfile,
-            authSession: prisma.authSession,
-          });
-        }
-        return [];
-      });
+      spyLoginTransactions();
 
       const res = await request(app)
         .post('/api/auth/login')
@@ -508,6 +505,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
 
       jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(mockDoctor as any);
       jest.spyOn(prisma.patientProfile, 'findUnique').mockResolvedValue(mockDoctor.profile as any);
+      spyLoginTransactions();
 
       const res = await request(app)
         .post('/api/auth/login')
@@ -522,6 +520,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
 
     test('strictly returns 401 Unauthorized when account does not exist in database', async () => {
       jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(null);
+      spyLoginTransactions();
 
       const res = await request(app)
         .post('/api/auth/login')
@@ -547,6 +546,7 @@ describe('Staging Synthetic Demo Clinical Data Seed & Authentication Verificatio
 
       jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(deactivatedDoctor as any);
       jest.spyOn(prisma.securityAuditEvent, 'create').mockResolvedValue({} as any);
+      spyLoginTransactions();
 
       const res = await request(app)
         .post('/api/auth/login')

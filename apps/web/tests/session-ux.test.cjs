@@ -51,8 +51,10 @@ test('Client distinguishes network errors from confirmed expired sessions and pr
   const apiClient = source(path.join('api', 'client.ts'));
   const doctorDashboard = source(path.join('pages', 'DoctorDashboard.tsx'));
 
-  // refreshAccessToken must distinguish network error (throws) from 401 (returns null and dispatches event)
-  assert.match(apiClient, /response\.status === 401 \|\| response\.status === 403/);
+  // Only a confirmed auth failure expires a session; an unrelated 403 does not.
+  assert.match(apiClient, /response\.status === 401/);
+  assert.match(apiClient, /response\.status === 403/);
+  assert.match(apiClient, /CSRF validation failed for cookie-based session refresh/);
   assert.match(apiClient, /response\.status === 400/);
   assert.match(apiClient, /catch\s*\(\s*error\s*\)\s*\{\s*\/\/[^\n]*\n\s*throw error;/);
 

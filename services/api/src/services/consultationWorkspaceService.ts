@@ -1,7 +1,96 @@
 import { prisma } from '../db/prisma';
 import { ConsultationWorkspaceRecordInput, ConsultationTemplate } from '@aarogyadamu/contracts';
+import { PrescriptionService } from './prescriptionService';
 
 export class ConsultationWorkspaceService {
+  static async saveDraft(
+    doctorUserId: string,
+    doctorName: string,
+    practiceId: string,
+    input: ConsultationWorkspaceRecordInput,
+  ) {
+    const membership = await prisma.practiceMembership.findUnique({
+      where: { practiceId_userId: { practiceId, userId: doctorUserId } },
+    });
+    if (!membership || !membership.isActive || membership.role === 'RECEPTIONIST') {
+      throw new Error('Unauthorized: Only licensed physicians can save clinical drafts');
+    }
+    const assignment = await prisma.doctorPatientAssignment.findFirst({
+      where: { doctorId: doctorUserId, patientId: input.patientId, status: 'ACTIVE' },
+    });
+    if (!assignment) throw new Error('Unauthorized: Clinician is not actively assigned to this patient');
+    const patient = await prisma.user.findUnique({ where: { id: input.patientId }, select: { id: true } });
+    if (!patient) throw new Error('Patient not found');
+
+    const noteBody = [
+      '### CHIEF COMPLAINT & HISTORY',
+      input.chiefComplaint,
+      input.historyOfPresentIllness ? `\n**History of Present Illness:**\n${input.historyOfPresentIllness}` : '',
+      input.examination ? `\n### EXAMINATION\n${JSON.stringify(input.examination)}` : '',
+      input.diagnoses.length ? `\n### CLINICAL IMPRESSION\n${input.diagnoses.map((d) => `${d.display}${d.code ? ` (${d.code})` : ''}`).join('\n')}` : '',
+      input.labOrders.length ? `\n### INVESTIGATIONS\n${input.labOrders.join('\n')}` : '',
+      input.lifestyleAdvice ? `\n### PLAN\n${input.lifestyleAdvice}` : '',
+      input.doctorNotes ? `\n### DOCTOR NOTES\n${input.doctorNotes}` : '',
+      '\nDRAFT — not approved or shared with the patient.',
+    ].filter(Boolean).join('\n');
+
+    return prisma.consultationNote.create({
+      data: {
+        userId: input.patientId,
+        clinicianId: doctorUserId,
+        clinicianName: doctorName,
+        appointmentId: input.appointmentId,
+        status: 'DRAFT',
+        isManual: true,
+        structuredNote: noteBody,
+        clinicalDiagnosisJson: JSON.stringify(input.diagnoses),
+        examinationFindingsJson: input.examination ? JSON.stringify(input.examination) : null,
+        labOrdersJson: JSON.stringify(input.labOrders),
+        lifestyleAdvice: input.lifestyleAdvice,
+      },
+    });
+  }
+
+  static async approveDraft(doctorUserId: string, practiceId: string, noteId: string) {
+    const note = await prisma.consultationNote.findUnique({ where: { id: noteId } });
+    if (!note) throw new Error('Consultation draft not found');
+    if (note.clinicianId !== doctorUserId) throw new Error('Unauthorized: Only the authoring clinician can approve this draft');
+    if (note.status !== 'DRAFT') throw new Error(`Only DRAFT consultation notes can be approved (current status: ${note.status}).`);
+    const membership = await prisma.practiceMembership.findUnique({ where: { practiceId_userId: { practiceId, userId: doctorUserId } } });
+    if (!membership || !membership.isActive || membership.role === 'RECEPTIONIST') throw new Error('Unauthorized: Only licensed physicians can approve clinical drafts');
+    const assignment = await prisma.doctorPatientAssignment.findFirst({ where: { doctorId: doctorUserId, patientId: note.userId, status: 'ACTIVE' } });
+    if (!assignment) throw new Error('Unauthorized: Clinician is not actively assigned to this patient');
+
+    const now = new Date();
+    const approvedNoteText = (note.structuredNote || '')
+      .replace(/\n*DRAFT\s+[—-]\s+not approved or shared with the patient\.?/gi, '')
+      .trim();
+    return prisma.$transaction(async (tx) => {
+      const approved = await tx.consultationNote.update({
+        where: { id: noteId },
+        data: {
+          status: 'APPROVED',
+          structuredNote: approvedNoteText,
+          approvedNoteText,
+          approvedAt: now,
+          approvedBy: doctorUserId,
+          sharedWithPatient: true,
+          sharedAt: now,
+        },
+      });
+      if (note.appointmentId) {
+        const appointment = await tx.appointment.findUnique({ where: { id: note.appointmentId } });
+        if (!appointment || appointment.patientId !== note.userId || appointment.doctorId !== doctorUserId) {
+          throw new Error('Consultation appointment does not match the assigned patient and clinician.');
+        }
+        if (!['CANCELLED', 'DECLINED', 'MISSED'].includes(appointment.status) && appointment.status !== 'COMPLETED') {
+          await tx.appointment.update({ where: { id: note.appointmentId }, data: { status: 'COMPLETED', completedAt: now } });
+        }
+      }
+      return approved;
+    });
+  }
+
   /**
    * Retrieves active consultation templates for a practice.
    * If none exist, seeds default Indian diabetes and clinical templates.
@@ -94,7 +183,7 @@ export class ConsultationWorkspaceService {
           },
         ],
         defaultLabOrders: ['HbA1c', 'Fasting & Post-Prandial Blood Sugar', 'Complete Hemogram', 'Liver Function Test', 'Lipid Profile', 'Urine Routine'],
-        defaultLifestyleAdvice: 'Diabetes education initiated. Log fasting and post-meal glucose in AarogyaDamu app.',
+        defaultLifestyleAdvice: 'Diabetes education initiated. Log fasting and post-meal glucose in Diabetes Care app.',
       },
     ];
 
@@ -134,17 +223,8 @@ export class ConsultationWorkspaceService {
       throw new Error('Unauthorized: Only licensed physicians can finalize clinical consultations');
     }
 
-    // 2. Verify patient exists
-    const patient = await prisma.user.findUnique({
-      where: { id: input.patientId },
-      include: { profile: true },
-    });
-
-    if (!patient) {
-      throw new Error('Patient not found');
-    }
-
-    // 3. Verify clinician-patient authorization (IDOR / BOLA guard)
+    // 2. Verify clinician-patient authorization (IDOR / BOLA guard) before
+    // querying User rows guarded by assignment-scoped RLS.
     const assignment = await prisma.doctorPatientAssignment.findFirst({
       where: {
         doctorId: doctorUserId,
@@ -155,6 +235,16 @@ export class ConsultationWorkspaceService {
 
     if (!assignment) {
       throw new Error('Unauthorized: Clinician is not actively assigned to this patient');
+    }
+
+    // 3. Verify patient exists
+    const patient = await prisma.user.findUnique({
+      where: { id: input.patientId },
+      include: { profile: true },
+    });
+
+    if (!patient) {
+      throw new Error('Patient not found');
     }
 
     // Build structured SOAP clinical note text
@@ -180,11 +270,11 @@ export class ConsultationWorkspaceService {
       input.chiefComplaint,
       input.historyOfPresentIllness ? `\n**History of Present Illness:**\n${input.historyOfPresentIllness}` : '',
       `\n### PHYSICAL EXAMINATION & VITALS`,
-      examLines.length > 0 ? examLines.join('\n') : 'Routine physical exam conducted; vitals stable.',
+      examLines.length > 0 ? examLines.join('\n') : 'No examination findings or measurements documented.',
       `\n### CLINICAL DIAGNOSES`,
       diagnosesText,
       `\n### PRESCRIPTION (Rx)`,
-      prescriptionsText || 'No new medications prescribed. Continue existing regimen.',
+      prescriptionsText || 'No prescription entered in this consultation.',
       input.labOrders.length > 0 ? `\n### INVESTIGATIONS ORDERED\n${input.labOrders.map((l) => `• ${l}`).join('\n')}` : '',
       input.lifestyleAdvice ? `\n### LIFESTYLE & DIETARY GUIDANCE\n${input.lifestyleAdvice}` : '',
       input.followUpDays ? `\n**Follow-up:** In ${input.followUpDays} days.` : '',
@@ -351,6 +441,24 @@ export class ConsultationWorkspaceService {
 
       return finalizedNote;
     });
+
+    if (input.prescriptions.length > 0) {
+      await PrescriptionService.createPrescription({
+        patientId: input.patientId,
+        doctorId: doctorUserId,
+        practiceId,
+        consultationNoteId: result.id,
+        items: input.prescriptions.map((p) => ({
+          medicineName: p.medicationName,
+          dosage: p.dosage,
+          frequency: p.frequency,
+          duration: p.durationDays ? `${p.durationDays} days` : undefined,
+          instructions: p.instructions || p.timing || undefined,
+        })),
+        notes: input.lifestyleAdvice || undefined,
+        authorizeAndIssue: true,
+      });
+    }
 
     return result;
   }

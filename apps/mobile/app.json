@@ -1,9 +1,9 @@
 {
   "expo": {
-    "name": "AarogyaDamu",
+    "name": "Diabetes Care",
     "slug": "aarogyadamu",
     "scheme": "aarogyadamu",
-    "version": "1.0.0",
+    "version": "1.0.6",
     "orientation": "portrait",
     "icon": "./assets/brand/launcher-512.png",
     "userInterfaceStyle": "light",
@@ -17,12 +17,12 @@
       "bundleIdentifier": "in.panumirge.aarogyadamu",
       "icon": "./assets/brand/AppIcon-1024.png",
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "AarogyaDamu requires microphone access to enable voice conversations with your diabetes companion Damu."
+        "NSMicrophoneUsageDescription": "Diabetes Care requires microphone access to enable voice conversations with your diabetes companion Damu."
       }
     },
     "android": {
       "package": "in.panumirge.aarogyadamu",
-      "versionCode": 1,
+      "versionCode": 7,
       "adaptiveIcon": {
         "foregroundImage": "./assets/brand/adaptive_foreground_512.png",
         "backgroundColor": "#004D4D"
@@ -31,7 +31,8 @@
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.RECORD_AUDIO",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
       ]
     },
     "web": {
@@ -42,22 +43,30 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
+      "expo-notifications",
       [
         "expo-av",
         {
-          "microphonePermission": "AarogyaDamu requires microphone access to enable voice conversations with your diabetes companion Damu."
+          "microphonePermission": "Diabetes Care requires microphone access to enable voice conversations with your diabetes companion Damu."
         }
       ],
       [
         "expo-image-picker",
         {
-          "cameraPermission": "AarogyaDamu uses the camera when you take a photo of a medical report.",
-          "photosPermission": "AarogyaDamu lets you choose a medical report photo from your library."
+          "cameraPermission": "Diabetes Care uses the camera when you take a photo of a medical report.",
+          "photosPermission": "Diabetes Care lets you choose a medical report photo from your library."
         }
       ]
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "1d1256b8-eb40-475e-9937-3c2357755396"
+      }
+    },
+    "owner": "panumirge9"
   }
 }

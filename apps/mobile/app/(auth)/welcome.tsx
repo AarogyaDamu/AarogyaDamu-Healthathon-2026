@@ -107,12 +107,12 @@ export default function WelcomeScreen() {
               source={require('../../assets/brand/mark_primary_gradient_512.png')}
               style={styles.brandMarkSymbol}
               resizeMode="contain"
-              accessibilityLabel="AarogyaDamu Official Brand Mark"
+              accessibilityLabel="Diabetes Care Official Brand Mark"
             />
-            <Text style={styles.appTitle}>AarogyaDamu</Text>
+            <Text style={styles.appTitle}>Diabetes Care</Text>
           </View>
           <Text style={styles.appTagline}>
-            Smarter Care. Connected.
+            Your Personal Diabetes Management Companion
           </Text>
 
           {/* 3D Mascot Artwork Frame */}
@@ -222,7 +222,7 @@ export default function WelcomeScreen() {
 
           <View style={styles.legalRow}>
             <Text style={styles.legalText}>
-              Adheres to clinical data privacy standards. AarogyaDamu is designed to support patient and caregiver care journeys.
+              Adheres to clinical data privacy standards. Diabetes Care is designed to support patient and caregiver care journeys.
             </Text>
           </View>
         </View>

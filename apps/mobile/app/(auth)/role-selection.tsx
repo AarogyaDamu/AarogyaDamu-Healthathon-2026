@@ -54,7 +54,7 @@ export default function RoleSelectionScreen() {
         showsVerticalScrollIndicator={false}
       >
         <Text style={styles.superTitle}>ACCOUNT CUSTOMIZATION</Text>
-        <Text style={styles.title}>How will you use AarogyaDamu?</Text>
+        <Text style={styles.title}>How will you use Diabetes Care?</Text>
         <Text style={styles.subtitle}>
           Choose your primary account role to personalize your dashboard, permissions, and daily features.
         </Text>

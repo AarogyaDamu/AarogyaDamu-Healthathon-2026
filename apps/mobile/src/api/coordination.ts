@@ -56,6 +56,7 @@ export interface AppointmentRecord {
   patientName: string;
   doctorName: string;
   scheduledAt: string;
+  timeZone?: string;
   durationMinutes: number;
   reason: string;
   visitType: string;
@@ -75,6 +76,7 @@ export interface SlotOption {
   startTime: string;
   endTime: string;
   scheduledAt: string;
+  timeZone?: string;
   available: boolean;
   reason?: string;
 }
@@ -84,6 +86,7 @@ export interface DoctorAvailabilityResponse {
   doctorId: string;
   doctorName: string;
   clinicName: string;
+  timeZone?: string;
   slotDurationMinutes?: number;
   isWorkingDay: boolean;
   message?: string;

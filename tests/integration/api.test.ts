@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { clinicLocalDateTimeToInstant } from '../../packages/contracts/src/appointments';
 const { assertSafeTestDatabase } = require('../../services/api/scripts/test-db-guard.cjs');
 delete process.env.ADMIN_DATABASE_URL;
 delete process.env.MIGRATION_DATABASE_URL;
@@ -12,6 +13,8 @@ describe('AarogyaDamu Project 3 Integration Tests', () => {
   let user1Id = '';
   let token2 = '';
   let doctorToken = '';
+  let doctorId = '';
+  let practiceId = '';
   let task1Id = '';
 
   beforeAll(async () => {
@@ -42,11 +45,25 @@ describe('AarogyaDamu Project 3 Integration Tests', () => {
         },
       },
     });
+    doctorId = docUser.id;
     const docLogin = await request(app).post('/api/auth/login').send({
       email: docUser.email,
       password: 'Password123!',
     });
     doctorToken = docLogin.body.token;
+
+    const practice = await prisma.practice.create({
+      data: {
+        name: 'Integration Test Clinic',
+        slug: `integration-${Date.now()}`,
+        registrationNumber: `TEST-${Date.now()}`,
+        address: 'Synthetic test location',
+      },
+    });
+    practiceId = practice.id;
+    await prisma.practiceMembership.create({
+      data: { practiceId, userId: docUser.id, role: 'DOCTOR', isActive: true },
+    });
 
     await prisma.doctorPatientAssignment.create({
       data: {
@@ -69,6 +86,106 @@ describe('AarogyaDamu Project 3 Integration Tests', () => {
         observedAt: new Date().toISOString(),
       });
     expect(res.status).toBe(201);
+  });
+
+  it('stores partial intake without claiming completion and reopens the saved answers for patient and doctor', async () => {
+    const future = new Date(Date.now() + 45 * 24 * 60 * 60 * 1000);
+    const date = `${future.getUTCFullYear()}-${String(future.getUTCMonth() + 1).padStart(2, '0')}-${String(future.getUTCDate()).padStart(2, '0')}`;
+    const scheduledAt = clinicLocalDateTimeToInstant(date, '09:00', 'Asia/Kolkata').toISOString();
+    const created = await request(app)
+      .post('/api/coordination/appointments')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        doctorId,
+        scheduledAt,
+        reason: 'Synthetic intake persistence test',
+        questionnaireResponse: { known_diabetes: 'NO' },
+      });
+
+    expect(created.status).toBe(201);
+    expect(created.body.appointment.timeZone).toBe('Asia/Kolkata');
+    expect(created.body.appointment.questionnaireResponse._intake.status).toBe('partially_completed');
+
+    const stored = await prisma.appointment.findUnique({ where: { id: created.body.appointment.id } });
+    expect(stored?.scheduledAt.toISOString()).toBe(scheduledAt);
+    const storedAnswers = JSON.parse(stored!.questionnaireResponse!);
+    expect(storedAnswers.known_diabetes).toBe('NO');
+    expect(storedAnswers._intake.status).toBe('partially_completed');
+
+    const [patientRead, doctorRead] = await Promise.all([
+      request(app).get('/api/coordination/appointments?filter=ALL').set('Authorization', `Bearer ${token1}`),
+      request(app).get('/api/coordination/appointments?filter=ALL').set('Authorization', `Bearer ${doctorToken}`),
+    ]);
+    for (const read of [patientRead, doctorRead]) {
+      const reopened = read.body.appointments.find((item: { id: string }) => item.id === created.body.appointment.id);
+      expect(reopened.scheduledAt).toBe(scheduledAt);
+      expect(reopened.timeZone).toBe('Asia/Kolkata');
+      expect(reopened.questionnaireResponse.known_diabetes).toBe('NO');
+      expect(reopened.questionnaireResponse._intake.status).toBe('partially_completed');
+    }
+  });
+
+  it('saves consultation as a draft, requires explicit approval, and keeps prescription issuance separate', async () => {
+    const payload = {
+      patientId: user1Id,
+      chiefComplaint: 'Synthetic workflow demonstration only',
+      historyOfPresentIllness: 'Synthetic test fixture; no clinical facts.',
+      diagnoses: [{ display: 'Synthetic test impression', category: 'CONFIRMED' }],
+      prescriptions: [],
+      labOrders: [],
+      doctorConfirmed: false,
+    };
+
+    const saved = await request(app)
+      .post('/api/consultations/workspace/draft')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .set('x-practice-id', practiceId)
+      .send(payload);
+    expect(saved.status).toBe(201);
+    expect(saved.body.status).toBe('DRAFT');
+    expect(saved.body.consultationNote.status).toBe('DRAFT');
+    expect(saved.body.consultationNote.sharedWithPatient).toBe(false);
+    expect(await prisma.prescription.count({ where: { consultationNoteId: saved.body.consultationNote.id } })).toBe(0);
+
+    const patientNotesBeforeApproval = await request(app)
+      .get('/api/consultations/prescriptions')
+      .set('Authorization', `Bearer ${token1}`);
+    expect(patientNotesBeforeApproval.body.prescriptions).toEqual([]);
+
+    const missingApproval = await request(app)
+      .post(`/api/consultations/workspace/${saved.body.consultationNote.id}/approve`)
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .set('x-practice-id', practiceId)
+      .send({});
+    expect(missingApproval.status).toBe(400);
+
+    const approved = await request(app)
+      .post(`/api/consultations/workspace/${saved.body.consultationNote.id}/approve`)
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .set('x-practice-id', practiceId)
+      .send({ approved: true });
+    expect(approved.status).toBe(200);
+    expect(approved.body.status).toBe('APPROVED');
+    expect(approved.body.consultationNote.sharedWithPatient).toBe(true);
+    expect(await prisma.prescription.count({ where: { consultationNoteId: saved.body.consultationNote.id } })).toBe(0);
+    const patientNotesAfterApproval = await request(app)
+      .get('/api/consultations/prescriptions')
+      .set('Authorization', `Bearer ${token1}`);
+    expect(patientNotesAfterApproval.body.prescriptions).toEqual([]);
+
+    const draftRx = await request(app)
+      .post('/api/prescriptions')
+      .set('Authorization', `Bearer ${doctorToken}`)
+      .set('x-practice-id', practiceId)
+      .send({
+        patientId: user1Id,
+        consultationNoteId: saved.body.consultationNote.id,
+        items: [{ medicineName: 'Synthetic Test Fixture', dosage: 'test-only', frequency: 'test-only' }],
+        authorizeAndIssue: false,
+      });
+    expect(draftRx.status).toBe(201);
+    expect(draftRx.body.prescription.status).toBe('DRAFT');
+    expect(await prisma.prescription.count({ where: { consultationNoteId: saved.body.consultationNote.id, status: 'ISSUED' } })).toBe(0);
   });
 
   it('isolates patient tasks strictly and enforces clinical role boundaries', async () => {

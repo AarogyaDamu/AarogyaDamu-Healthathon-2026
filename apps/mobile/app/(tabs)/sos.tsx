@@ -323,7 +323,7 @@ export default function SosScreen() {
           <Text style={styles.disclaimerTitle}>EMERGENCY NOTICE (NOT 112 / 108)</Text>
         </View>
         <Text style={styles.disclaimerBody}>
-          AarogyaDamu is a personal diabetes care companion and is NOT a substitute for local emergency services. In life-threatening emergencies, immediately call 112 or 108 (India) or your local hospital emergency room.
+          Diabetes Care is a personal diabetes care companion and is NOT a substitute for local emergency services. In life-threatening emergencies, immediately call 112 or 108 (India) or your local hospital emergency room.
         </Text>
       </View>
 

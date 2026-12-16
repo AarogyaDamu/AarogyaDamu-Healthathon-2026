@@ -1,13 +1,13 @@
-import { Router, Request, Response } from 'express';
-import { z } from 'zod';
 import crypto, { randomUUID } from 'crypto';
+import { Request, Response, Router } from 'express';
+import { z } from 'zod';
+import { logAuditEvent } from '../audit/auditLogger';
+import { prisma } from '../db/prisma';
+import { updateTenantContext } from '../db/tenantContext';
 import { requireAuth } from '../middleware/auth';
 import { validateRequest } from '../middleware/validate';
-import { logAuditEvent } from '../audit/auditLogger';
-import { updateTenantContext, getTenantContext, runWithTenantContext, setPostgresLocalContext } from '../db/tenantContext';
 
 const router = Router();
-import { prisma } from '../db/prisma';
 
 const consentInviteSchema = z.object({
   caregiverEmail: z.string().email(),
@@ -33,8 +33,8 @@ function parsePermissions(raw: string | null | undefined): string[] {
 
 function hasPermission(granted: string[], reqPerm: string): boolean {
   if (granted.includes(reqPerm)) return true;
-  if (reqPerm === 'COMPLETE_TASKS_ON_BEHALF' && (granted.includes('COMPLETE_TASKS_ON_BEHALF') || granted.includes('MANAGE_TASKS'))) return true;
-  if (reqPerm === 'VIEW_TASKS' && (granted.includes('VIEW_TASKS') || granted.includes('MANAGE_TASKS') || granted.includes('COMPLETE_TASKS_ON_BEHALF'))) return true;
+  if (reqPerm === 'COMPLETE_TASKS_ON_BEHALF' && (granted.includes('COMPLETE_TASKS_ON_BEHALF') || granted.includes('COMPLETE_TASKS') || granted.includes('MANAGE_TASKS'))) return true;
+  if (reqPerm === 'VIEW_TASKS' && (granted.includes('VIEW_TASKS') || granted.includes('MANAGE_TASKS') || granted.includes('COMPLETE_TASKS_ON_BEHALF') || granted.includes('COMPLETE_TASKS'))) return true;
   if (reqPerm === 'VIEW_HEALTH_SUMMARY' && (granted.includes('VIEW_HEALTH_SUMMARY') || granted.includes('VIEW_OBSERVATIONS') || granted.includes('MANAGE_OBSERVATIONS'))) return true;
   if (reqPerm === 'VIEW_OBSERVATIONS' && (granted.includes('VIEW_OBSERVATIONS') || granted.includes('VIEW_HEALTH_SUMMARY') || granted.includes('MANAGE_OBSERVATIONS'))) return true;
   if (reqPerm === 'VIEW_MEDICATIONS' && (granted.includes('VIEW_MEDICATIONS') || granted.includes('MANAGE_MEDICATIONS'))) return true;
@@ -663,7 +663,7 @@ router.get('/patients', requireAuth, async (req: Request, res: Response): Promis
         consentId: c.id,
         patientId: c.patientId,
         name: c.patient.profile?.fullName || c.caregiverName || 'Patient',
-        diabetesType: c.patient.profile?.diabetesType || 'TYPE_2_DIABETES',
+        diabetesType: c.patient.profile?.diabetesType || 'UNKNOWN',
         relationship: c.relationship,
         permissions: parsePermissions(c.permissions),
         lastAccessedAt: c.lastAccessedAt ? c.lastAccessedAt.toISOString() : null,
@@ -715,7 +715,7 @@ router.get('/patients/:patientId/dashboard', requireAuth, async (req: Request, r
     patient: {
       id: patientId,
       name: patient?.profile?.fullName || consent.caregiverName || 'Patient',
-      diabetesType: patient?.profile?.diabetesType || 'TYPE_2_DIABETES',
+      diabetesType: patient?.profile?.diabetesType || 'UNKNOWN',
       relationship: consent.relationship,
       permissions,
       lastAccessedAt: consent.lastAccessedAt ? consent.lastAccessedAt.toISOString() : null,
@@ -741,29 +741,7 @@ router.get('/patients/:patientId/dashboard', requireAuth, async (req: Request, r
         })
         .then(async (tasks) => {
           const now = new Date();
-          let pending = tasks.filter((t) => t.status === 'PENDING' && new Date(t.dueAt) >= now);
-          if (pending.length === 0) {
-            try {
-              const freshTask = await prisma.$transaction(async (tx: any) => {
-                await setPostgresLocalContext(tx, { userId: patientId, role: 'PATIENT' });
-                return tx.careTask.create({
-                  data: {
-                    userId: patientId,
-                    title: 'Daily Evening Glucose Check',
-                    category: 'HEALTH_LOGGING',
-                    instructions: 'Measure blood glucose 2 hours after dinner.',
-                    priority: 'HIGH',
-                    status: 'PENDING',
-                    dueAt: new Date(Date.now() + 12 * 3600000),
-                  },
-                });
-              });
-              tasks.unshift(freshTask);
-              pending = [freshTask];
-            } catch (err: any) {
-              console.error('Failed auto-creating care task:', err?.message);
-            }
-          }
+          const pending = tasks.filter((t) => t.status === 'PENDING' && new Date(t.dueAt) >= now);
           const overdue = tasks.filter((t) => t.status === 'PENDING' && new Date(t.dueAt) < now);
           const completed = tasks.filter((t) => t.status === 'COMPLETED');
           const canComplete = hasPermission(permissions, 'COMPLETE_TASKS_ON_BEHALF');
@@ -1035,19 +1013,18 @@ router.post('/patients/:patientId/tasks/:taskId/complete', requireAuth, async (r
   let updatedTask: any;
   try {
     updatedTask = await prisma.$transaction(async (tx) => {
-      // 1. Concurrency control: Atomic active-consent update check inside transaction
-      // Ensures concurrent revocation immediately aborts in-flight caregiver task completion without P2025 errors.
-      const consentCheck = await tx.caregiverConsent.updateMany({
+      // 1. Concurrency control: Verify active consent inside transaction before mutating task
+      const activeConsent = await tx.caregiverConsent.findFirst({
         where: {
           id: consent.id,
           patientId,
           status: 'ACTIVE',
           OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
         },
-        data: { lastAccessedAt: new Date() },
+        select: { id: true },
       });
 
-      if (consentCheck.count === 0) {
+      if (!activeConsent) {
         throw new Error('CONSENT_REVOKED_CONCURRENTLY');
       }
 

@@ -44,7 +44,7 @@ test('mobile AppointmentCenter uses the shared 18-question intake and preserves 
   assert.match(contracts, /Do you follow a specific diet plan or exercise routine\? \(YES\/NO\)\./);
 
   // Clinical safety disclaimer
-  assert.match(comp, /AarogyaDamu Clinical Intake Protocol/);
+  assert.match(comp, /Diabetes Care Clinical Intake Protocol/);
   assert.match(comp, /prepares your doctor for your visit/);
   assert.match(comp, /diagnostic directive/);
   assert.match(comp, /seek immediate hospital care/);

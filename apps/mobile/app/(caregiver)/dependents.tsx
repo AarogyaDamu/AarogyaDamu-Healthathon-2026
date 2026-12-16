@@ -1,29 +1,26 @@
+import { router, useFocusEffect } from 'expo-router';
+import {
+    ArrowLeft,
+    Calendar,
+    ChevronRight,
+    Clock,
+    Heart,
+    ShieldCheck,
+    X
+} from 'lucide-react-native';
 import React, { useCallback, useState } from 'react';
 import {
-  ActivityIndicator,
-  RefreshControl,
-  ScrollView,
-  Text,
-  TouchableOpacity,
-  View,
-  StyleSheet,
-  Modal,
+    ActivityIndicator,
+    Modal,
+    RefreshControl,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    View,
 } from 'react-native';
-import { useFocusEffect, router } from 'expo-router';
-import {
-  Heart,
-  Users,
-  ShieldCheck,
-  Calendar,
-  Clock,
-  ArrowLeft,
-  ChevronRight,
-  CheckCircle2,
-  X,
-  Activity,
-} from 'lucide-react-native';
-import { theme } from '../../src/theme';
 import { coordinationApi, LinkedPatient } from '../../src/api/coordination';
+import { theme } from '../../src/theme';
 
 export default function CaregiverDependentsScreen() {
   const [patients, setPatients] = useState<LinkedPatient[]>([]);
@@ -94,7 +91,7 @@ export default function CaregiverDependentsScreen() {
             <Heart size={44} color={theme.colors.textPlaceholder} />
             <Text style={styles.emptyTitle}>No active caregiver consents</Text>
             <Text style={styles.emptySubtitle}>
-              Ask your family member to add your email address in their AarogyaDamu app under "Caregiver Connect".
+              Ask your family member to add your email address in their Diabetes Care app under "Caregiver Connect".
             </Text>
           </View>
         ) : (
@@ -119,7 +116,7 @@ export default function CaregiverDependentsScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.patientName}>{patient.name}</Text>
                     <Text style={styles.diabetesType}>
-                      {patient.diabetesType?.replace(/_/g, ' ') || 'Type 2 Diabetes Mellitus'}
+                      {patient.diabetesType && patient.diabetesType !== 'UNKNOWN' ? patient.diabetesType.replace(/_/g, ' ') : 'Not recorded'}
                     </Text>
                   </View>
                   <ChevronRight size={18} color={theme.colors.textMuted} />
@@ -185,7 +182,7 @@ export default function CaregiverDependentsScreen() {
               <View>
                 <Text style={styles.modalTitle}>{selectedDependent.name}</Text>
                 <Text style={styles.modalSubtitle}>
-                  Family Health Summary • {selectedDependent.diabetesType?.replace(/_/g, ' ') || 'Type 2 Diabetes'}
+                  Family Health Summary • {selectedDependent.diabetesType && selectedDependent.diabetesType !== 'UNKNOWN' ? selectedDependent.diabetesType.replace(/_/g, ' ') : 'Not recorded'}
                 </Text>
               </View>
               <TouchableOpacity

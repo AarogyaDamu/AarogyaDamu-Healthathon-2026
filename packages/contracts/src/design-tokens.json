@@ -1,6 +1,6 @@
 {
-  "brand": "AarogyaDamu",
-  "logo_concept_internal": "Care Nexus",
+  "brand": "Diabetes Care",
+  "logo_concept_internal": "Glycemic Pulse Drop",
   "font": {
     "wordmark": "Inter Display SemiBold (600); outlined logo SVGs for cross-platform use",
     "ui": "Inter, system-ui, sans-serif"
@@ -13,10 +13,10 @@
     "white": "#FFFFFF"
   },
   "gradient_reference": {
-    "petals": "independent directional blending; see SVG gradient definitions; not a single uniform gradient",
-    "damu_wordmark": "#4FCBA2 to #79DDB2"
+    "petals": "directional teal-to-mint gradient definitions in logo SVGs",
+    "wordmark_accent": "#0D9488 to #10B981"
   },
-  "tagline_optional": "Smarter Care. Connected.",
-  "public_wordmark": "AarogyaDamu",
-  "logo_status": "Approved creative direction; final vector reconstructed from image; require vector sign-off and trademark clearance"
+  "tagline_optional": "Your Personal Diabetes Management Companion",
+  "public_wordmark": "Diabetes Care",
+  "logo_status": "Approved original Diabetes Care vector system and icon assets"
 }

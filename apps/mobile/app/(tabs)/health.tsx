@@ -1,60 +1,56 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import {
-  Platform,
-  View,
-  Text,
-  TextInput,
-  Image,
-  TouchableOpacity,
-  StyleSheet,
-  ScrollView,
-  Modal,
-  ActivityIndicator,
-  RefreshControl,
-  Linking,
-  KeyboardAvoidingView,
-} from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import {
-  Plus,
-  CheckCircle2,
-  TrendingDown,
-  TrendingUp,
-  FileText,
-  FileUp,
-  Activity,
-  AlertTriangle,
-  X,
-  Clock,
-  Pill,
-  Flame,
-  Calendar,
-  Stethoscope,
-  Filter,
-  Check,
-  ShieldCheck,
-  Download,
-  AlertCircle,
-  Camera,
-  Image as ImageIcon,
-} from 'lucide-react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
+import { useLocalSearchParams } from 'expo-router';
+import {
+    Activity,
+    AlertCircle,
+    Calendar,
+    Camera,
+    Check,
+    Download,
+    FileText,
+    FileUp,
+    Flame,
+    Image as ImageIcon,
+    Pill,
+    Plus,
+    ShieldCheck,
+    Stethoscope,
+    X
+} from 'lucide-react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+    ActivityIndicator,
+    Image,
+    KeyboardAvoidingView,
+    Linking,
+    Modal,
+    Platform,
+    RefreshControl,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
+} from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import {
-  mobileApiFetch,
-  getSelectedMobileRole,
-  getMobileToken,
-  resolveApiBaseUrl,
-} from '../../src/api/client';
-import {
-  enqueueOfflineObservation,
-  syncOfflineQueue,
-  getCachedObservations,
-  setCachedObservations,
-} from '../../src/api/services/offlineStorage';
-import { medicationApi, type MobileMedication } from '../../src/api/medications';
 import { useToast } from '../../components/ui/ToastProvider';
+import {
+    getMobileToken,
+    getSelectedMobileRole,
+    mobileApiFetch,
+    resolveApiBaseUrl,
+} from '../../src/api/client';
+import { medicationApi, type MobileMedication } from '../../src/api/medications';
+import {
+    enqueueOfflineObservation,
+    getCachedObservations,
+    setCachedObservations,
+    syncOfflineQueue,
+} from '../../src/api/services/offlineStorage';
+import { subscribeRealtimeCareEvents } from '../../src/services/realtimeEvents';
 import { theme } from '../../src/theme';
 
 type VaultTab = 'RECORD_SUGAR' | 'MED_VAULT' | 'LIFESTYLE' | 'MEDICAL_REPORTS' | 'HEALTH_TIMELINE';
@@ -113,6 +109,12 @@ interface MedicalDoc {
     reviewedByName?: string | null;
     reviewedAt?: string | null;
     structuredLabs?: Record<string, any>;
+    prescriptionId?: string;
+    prescriptionNumber?: string;
+    doctorName?: string;
+    clinicName?: string;
+    issuedAt?: string;
+    summary?: string;
   } | null;
 }
 
@@ -173,7 +175,9 @@ export default function HealthVaultScreen() {
   const [submittingLifestyle, setSubmittingLifestyle] = useState(false);
 
   // Tab 4: Medical Reports State
+  const searchParams = useLocalSearchParams<{ tab?: string; category?: string }>();
   const [reports, setReports] = useState<MedicalDoc[]>([]);
+  const [reportCategoryFilter, setReportCategoryFilter] = useState<'ALL' | 'PRESCRIPTION' | 'LAB_REPORT' | 'MEDICAL_REPORT'>('ALL');
   const [reportsError, setReportsError] = useState<string | null>(null);
   const [documentCapabilities, setDocumentCapabilities] = useState<{
     persistentStorageAvailable: boolean;
@@ -198,6 +202,9 @@ export default function HealthVaultScreen() {
   const [selectedReportForReview, setSelectedReportForReview] = useState<MedicalDoc | null>(null);
   const [reportReviewTab, setReportReviewTab] = useState<'ocr' | 'source'>('ocr');
   const [reportPreviewToken, setReportPreviewToken] = useState<string | null>(null);
+  const [prescriptionPdfUrl, setPrescriptionPdfUrl] = useState<string | null>(null);
+  const [prescriptionPdfLoading, setPrescriptionPdfLoading] = useState(false);
+  const [prescriptionPdfError, setPrescriptionPdfError] = useState<string | null>(null);
   const [abhaBusy, setAbhaBusy] = useState<'export' | 'import' | null>(null);
   const [abhaMessage, setAbhaMessage] = useState<string | null>(null);
   const [abhaSummary, setAbhaSummary] = useState<any | null>(null);
@@ -294,6 +301,28 @@ export default function HealthVaultScreen() {
 
   useEffect(() => {
     void loadVaultData();
+  }, [loadVaultData]);
+
+  useEffect(() => {
+    if (searchParams.tab === 'MEDICAL_REPORTS') {
+      setActiveTab('MEDICAL_REPORTS');
+    }
+    if (
+      searchParams.category === 'PRESCRIPTION' ||
+      searchParams.category === 'LAB_REPORT' ||
+      searchParams.category === 'MEDICAL_REPORT' ||
+      searchParams.category === 'ALL'
+    ) {
+      setReportCategoryFilter(searchParams.category);
+    }
+  }, [searchParams.tab, searchParams.category]);
+
+  useEffect(() => {
+    return subscribeRealtimeCareEvents((evt) => {
+      if (evt.eventType.startsWith('PRESCRIPTION_') || evt.category === 'MEDICATION') {
+        void loadVaultData();
+      }
+    });
   }, [loadVaultData]);
 
   useEffect(() => {
@@ -596,8 +625,39 @@ export default function HealthVaultScreen() {
 
   const openReportReview = async (report: MedicalDoc) => {
     setSelectedReportForReview(report);
-    setReportReviewTab('ocr');
+    setReportReviewTab(report.category === 'PRESCRIPTION' ? 'source' : 'ocr');
+    setPrescriptionPdfUrl(null);
+    setPrescriptionPdfError(null);
     setReportPreviewToken(await getMobileToken());
+
+    const prescriptionId = report.category === 'PRESCRIPTION' ? report.extractedData?.prescriptionId : undefined;
+    if (Platform.OS !== 'web' || !prescriptionId) return;
+
+    setPrescriptionPdfLoading(true);
+    try {
+      const pdf = await mobileApiFetch<Blob>(`/prescriptions/${encodeURIComponent(prescriptionId)}/pdf`, {
+        headers: { Accept: 'application/pdf' },
+        responseType: 'blob',
+      });
+      if (pdf.type !== 'application/pdf') throw new Error('The prescription PDF response was invalid.');
+      setPrescriptionPdfUrl(URL.createObjectURL(pdf));
+    } catch (error) {
+      setPrescriptionPdfError(error instanceof Error ? error.message : 'Unable to open the prescription PDF.');
+    } finally {
+      setPrescriptionPdfLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (prescriptionPdfUrl && Platform.OS === 'web') URL.revokeObjectURL(prescriptionPdfUrl);
+    };
+  }, [prescriptionPdfUrl]);
+
+  const closeReportReview = () => {
+    setSelectedReportForReview(null);
+    setPrescriptionPdfUrl(null);
+    setPrescriptionPdfError(null);
   };
 
   const runSyntheticAbhaExchange = async (operation: 'export' | 'import') => {
@@ -1029,11 +1089,32 @@ export default function HealthVaultScreen() {
                 </View>
 
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Text style={styles.sectionHeaderTitle}>Lab Reports & Diagnostics ({reports.length})</Text>
+                  <Text style={styles.sectionHeaderTitle}>
+                    Medical Reports & Prescriptions ({reports.filter((d) => reportCategoryFilter === 'ALL' || d.category === reportCategoryFilter).length})
+                  </Text>
                   <TouchableOpacity onPress={() => void loadVaultData()}>
                     <Text style={{ fontSize: 12, fontWeight: '700', color: theme.colors.primary }}>Refresh</Text>
                   </TouchableOpacity>
                 </View>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 4 }}>
+                  {([
+                    { key: 'ALL', label: 'All' },
+                    { key: 'PRESCRIPTION', label: 'Prescriptions' },
+                    { key: 'LAB_REPORT', label: 'Lab Reports' },
+                    { key: 'MEDICAL_REPORT', label: 'Other' },
+                  ] as const).map((cat) => (
+                    <TouchableOpacity
+                      key={cat.key}
+                      style={[styles.filterChip, reportCategoryFilter === cat.key && styles.filterChipActive]}
+                      onPress={() => setReportCategoryFilter(cat.key)}
+                    >
+                      <Text style={[styles.filterChipText, reportCategoryFilter === cat.key && styles.filterChipTextActive]}>
+                        {cat.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
                 {reportsError ? (
                   <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: theme.radius.md, padding: 10, gap: 4 }}>
                     <Text style={{ fontSize: 12, color: '#991B1B', fontWeight: '600' }}>
@@ -1044,92 +1125,144 @@ export default function HealthVaultScreen() {
                     </TouchableOpacity>
                   </View>
                 ) : null}
-                {reports.length > 0 ? (
-                  reports.map((doc) => (
-                    <View key={doc.id} style={styles.reportCard}>
-                      <View style={styles.reportIconBox}>
-                        <FileText color={theme.colors.primary} size={22} />
-                      </View>
-                      <View style={{ flex: 1, gap: 4 }}>
-                        <Text style={styles.reportTitle}>{doc.title}</Text>
-                        <Text selectable style={{ fontSize: 10, color: '#64748B' }}>Report reference: {doc.id}</Text>
-                        {doc.issuingFacility ? <Text style={styles.reportFacility}>{doc.issuingFacility}</Text> : null}
-                        <Text style={styles.reportDate}>
-                          Uploaded: {new Date(doc.reportDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
-                        </Text>
-                        <View style={styles.reportBadgeRow}>
-                          {/* OCR Status Badge */}
-                          <View style={[
-                            styles.reportStatusBadge,
-                            (doc.processingStatus === 'EXTRACTION_FAILED' || doc.processingStatus === 'FAILED') && styles.reportStatusBadgeFailed,
-                            doc.processingStatus === 'PENDING' && styles.reportStatusBadgePending,
-                          ]}>
-                            <Text style={[
-                              styles.reportStatusText,
-                              (doc.processingStatus === 'EXTRACTION_FAILED' || doc.processingStatus === 'FAILED') && styles.reportStatusTextFailed,
-                              doc.processingStatus === 'PENDING' && styles.reportStatusTextPending,
-                            ]}>
-                              {doc.processingStatus === 'PENDING'
-                                ? 'OCR: extracting text…'
-                                : doc.processingStatus === 'COMPLETED' || doc.processingStatus === 'NEEDS_REVIEW' || doc.processingStatus === 'READY'
-                                ? 'OCR: text extracted'
-                                : doc.processingStatus === 'FAILED' || doc.processingStatus === 'EXTRACTION_FAILED'
-                                ? 'OCR: extraction failed'
-                                : 'Report saved'}
-                            </Text>
+                {reports.filter((d) => reportCategoryFilter === 'ALL' || d.category === reportCategoryFilter).length > 0 ? (
+                  reports
+                    .filter((d) => reportCategoryFilter === 'ALL' || d.category === reportCategoryFilter)
+                    .map((doc) => {
+                      const isRx = doc.category === 'PRESCRIPTION';
+                      const rxMeta = isRx ? (doc.extractedData || {}) : null;
+                      return (
+                        <View key={doc.id} style={styles.reportCard}>
+                          <View style={[styles.reportIconBox, isRx && { backgroundColor: '#CCFBF1' }]}>
+                            {isRx ? (
+                              <Pill color={theme.colors.primary} size={22} />
+                            ) : (
+                              <FileText color={theme.colors.primary} size={22} />
+                            )}
                           </View>
+                          <View style={{ flex: 1, gap: 4 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <View
+                                style={[
+                                  styles.reportStatusBadge,
+                                  { backgroundColor: isRx ? '#0F766E' : '#E2E8F0' },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.reportStatusText,
+                                    { color: isRx ? '#FFFFFF' : '#334155', fontWeight: '800' },
+                                  ]}
+                                >
+                                  {isRx ? 'PRESCRIPTION' : (doc.category || 'LAB_REPORT').replace(/_/g, ' ')}
+                                </Text>
+                              </View>
+                              {isRx && rxMeta?.status ? (
+                                <View style={[styles.reportStatusBadge, styles.reportStatusBadgeReviewed]}>
+                                  <Text style={[styles.reportStatusText, styles.reportStatusTextReviewed]}>
+                                    {rxMeta.status}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            <Text style={styles.reportTitle}>{doc.title}</Text>
+                            {isRx ? (
+                              <>
+                                {rxMeta?.doctorName ? (
+                                  <Text style={styles.reportFacility}>Prescribed by {rxMeta.doctorName}</Text>
+                                ) : null}
+                                {rxMeta?.clinicName || doc.issuingFacility ? (
+                                  <Text style={styles.reportDate}>{rxMeta?.clinicName || doc.issuingFacility}</Text>
+                                ) : null}
+                                <Text style={styles.reportDate}>
+                                  Issued: {new Date(rxMeta?.issuedAt || doc.reportDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                                </Text>
+                                {rxMeta?.summary || doc.notes ? (
+                                  <Text style={styles.reportExtractedText} numberOfLines={3}>
+                                    {rxMeta?.summary || doc.notes}
+                                  </Text>
+                                ) : null}
+                              </>
+                            ) : (
+                              <>
+                                <Text selectable style={{ fontSize: 10, color: '#64748B' }}>Report reference: {doc.id}</Text>
+                                {doc.issuingFacility ? <Text style={styles.reportFacility}>{doc.issuingFacility}</Text> : null}
+                                <Text style={styles.reportDate}>
+                                  Uploaded: {new Date(doc.reportDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                                </Text>
+                                <View style={styles.reportBadgeRow}>
+                                  <View style={[
+                                    styles.reportStatusBadge,
+                                    (doc.processingStatus === 'EXTRACTION_FAILED' || doc.processingStatus === 'FAILED') && styles.reportStatusBadgeFailed,
+                                    doc.processingStatus === 'PENDING' && styles.reportStatusBadgePending,
+                                  ]}>
+                                    <Text style={[
+                                      styles.reportStatusText,
+                                      (doc.processingStatus === 'EXTRACTION_FAILED' || doc.processingStatus === 'FAILED') && styles.reportStatusTextFailed,
+                                      doc.processingStatus === 'PENDING' && styles.reportStatusTextPending,
+                                    ]}>
+                                      {doc.processingStatus === 'PENDING'
+                                        ? 'OCR: extracting text…'
+                                        : doc.processingStatus === 'COMPLETED' || doc.processingStatus === 'NEEDS_REVIEW' || doc.processingStatus === 'READY'
+                                        ? 'OCR: text extracted'
+                                        : doc.processingStatus === 'FAILED' || doc.processingStatus === 'EXTRACTION_FAILED'
+                                        ? 'OCR: extraction failed'
+                                        : 'Report saved'}
+                                    </Text>
+                                  </View>
+                                  <View style={[
+                                    styles.reportStatusBadge,
+                                    (doc.doctorReviewStatus === 'REVIEWED' || doc.extractedData?.doctorReviewStatus === 'REVIEWED')
+                                      ? styles.reportStatusBadgeReviewed
+                                      : (doc.doctorReviewStatus === 'NEEDS_ATTENTION' || doc.extractedData?.doctorReviewStatus === 'NEEDS_ATTENTION')
+                                      ? styles.reportStatusBadgePending
+                                      : styles.reportStatusBadgeNeutral,
+                                  ]}>
+                                    <Text style={[
+                                      styles.reportStatusText,
+                                      (doc.doctorReviewStatus === 'REVIEWED' || doc.extractedData?.doctorReviewStatus === 'REVIEWED')
+                                        ? styles.reportStatusTextReviewed
+                                        : (doc.doctorReviewStatus === 'NEEDS_ATTENTION' || doc.extractedData?.doctorReviewStatus === 'NEEDS_ATTENTION')
+                                        ? styles.reportStatusTextPending
+                                        : styles.reportStatusTextNeutral,
+                                    ]}>
+                                      {(doc.doctorReviewStatus === 'REVIEWED' || doc.extractedData?.doctorReviewStatus === 'REVIEWED')
+                                        ? 'Doctor: Reviewed'
+                                        : (doc.doctorReviewStatus === 'NEEDS_ATTENTION' || doc.extractedData?.doctorReviewStatus === 'NEEDS_ATTENTION')
+                                        ? 'Doctor: Needs Attention'
+                                        : 'Pending doctor review'}
+                                    </Text>
+                                  </View>
+                                </View>
+                                {doc.extractedData?.error ? (
+                                  <Text style={styles.reportExtractionError}>{doc.extractedData.error}</Text>
+                                ) : null}
+                                {doc.extractedData?.plainSummary ? (
+                                  <Text style={styles.reportExtractedText} numberOfLines={3}>
+                                    {doc.extractedData.plainSummary}
+                                  </Text>
+                                ) : doc.extractedData?.text ? (
+                                  <Text style={styles.reportExtractedText} numberOfLines={3}>
+                                    {doc.extractedData.text}
+                                  </Text>
+                                ) : null}
+                              </>
+                            )}
 
-                          {/* Doctor Review Status Badge */}
-                          <View style={[
-                            styles.reportStatusBadge,
-                            (doc.doctorReviewStatus === 'REVIEWED' || doc.extractedData?.doctorReviewStatus === 'REVIEWED')
-                              ? styles.reportStatusBadgeReviewed
-                              : (doc.doctorReviewStatus === 'NEEDS_ATTENTION' || doc.extractedData?.doctorReviewStatus === 'NEEDS_ATTENTION')
-                              ? styles.reportStatusBadgePending
-                              : styles.reportStatusBadgeNeutral,
-                          ]}>
-                            <Text style={[
-                              styles.reportStatusText,
-                              (doc.doctorReviewStatus === 'REVIEWED' || doc.extractedData?.doctorReviewStatus === 'REVIEWED')
-                                ? styles.reportStatusTextReviewed
-                                : (doc.doctorReviewStatus === 'NEEDS_ATTENTION' || doc.extractedData?.doctorReviewStatus === 'NEEDS_ATTENTION')
-                                ? styles.reportStatusTextPending
-                                : styles.reportStatusTextNeutral,
-                            ]}>
-                              {(doc.doctorReviewStatus === 'REVIEWED' || doc.extractedData?.doctorReviewStatus === 'REVIEWED')
-                                ? 'Doctor: Reviewed'
-                                : (doc.doctorReviewStatus === 'NEEDS_ATTENTION' || doc.extractedData?.doctorReviewStatus === 'NEEDS_ATTENTION')
-                                ? 'Doctor: Needs Attention'
-                                : 'Pending doctor review'}
-                            </Text>
+                            <TouchableOpacity
+                              style={styles.reviewReportButton}
+                              onPress={() => void openReportReview(doc)}
+                              accessibilityRole="button"
+                              accessibilityLabel={isRx ? `View prescription ${doc.title}` : `Review OCR and original file for ${doc.title}`}
+                            >
+                              <Text style={styles.reviewReportButtonText}>
+                                {isRx ? 'View / Download Prescription →' : 'Review OCR & Original File →'}
+                              </Text>
+                            </TouchableOpacity>
                           </View>
                         </View>
-
-                        {doc.extractedData?.error ? (
-                          <Text style={styles.reportExtractionError}>{doc.extractedData.error}</Text>
-                        ) : null}
-
-                        {doc.extractedData?.plainSummary ? (
-                          <Text style={styles.reportExtractedText} numberOfLines={3}>
-                            {doc.extractedData.plainSummary}
-                          </Text>
-                        ) : doc.extractedData?.text ? (
-                          <Text style={styles.reportExtractedText} numberOfLines={3}>
-                            {doc.extractedData.text}
-                          </Text>
-                        ) : null}
-
-                        <TouchableOpacity
-                          style={styles.reviewReportButton}
-                          onPress={() => void openReportReview(doc)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Review OCR and original file for ${doc.title}`}
-                        >
-                          <Text style={styles.reviewReportButtonText}>Review OCR & Original File &rarr;</Text>
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  ))
+                      );
+                    })
                 ) : (
                   <View style={styles.emptyContainer}>
                     <FileText color={theme.colors.textMuted} size={32} />
@@ -1349,7 +1482,7 @@ export default function HealthVaultScreen() {
       </Modal>
 
       {/* MODAL: REVIEW OCR AND ORIGINAL MEDICAL REPORT */}
-      <Modal visible={Boolean(selectedReportForReview)} transparent animationType="slide" onRequestClose={() => setSelectedReportForReview(null)}>
+      <Modal visible={Boolean(selectedReportForReview)} transparent animationType="slide" onRequestClose={closeReportReview}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
@@ -1357,7 +1490,7 @@ export default function HealthVaultScreen() {
                 <Text style={styles.modalTitle}>Review Medical Report</Text>
                 <Text style={styles.reportFacility} numberOfLines={1}>{selectedReportForReview?.title}</Text>
               </View>
-              <TouchableOpacity onPress={() => setSelectedReportForReview(null)} accessibilityRole="button" accessibilityLabel="Close report review" style={styles.modalCloseButton}><X color={theme.colors.text} size={22} /></TouchableOpacity>
+              <TouchableOpacity onPress={closeReportReview} accessibilityRole="button" accessibilityLabel="Close report review" style={styles.modalCloseButton}><X color={theme.colors.text} size={22} /></TouchableOpacity>
             </View>
             {selectedReportForReview?.extractedData?.isSynthetic || selectedReportForReview?.extractedData?.provider?.includes('SYNTHETIC') ? (
               <View style={styles.syntheticNotice}><ShieldCheck color="#92400E" size={17} /><Text style={styles.syntheticNoticeText}>Synthetic showcase OCR. Not connected to ABDM and not real patient data.</Text></View>
@@ -1424,6 +1557,32 @@ export default function HealthVaultScreen() {
                 </View>
                 <Text style={styles.reviewHelperText}>Compare this extracted text with the original file before relying on it. OCR is a reading aid, not a diagnosis.</Text>
               </ScrollView>
+            ) : selectedReportForReview?.category === 'PRESCRIPTION' && Platform.OS === 'web' ? (
+              prescriptionPdfLoading ? (
+                <ActivityIndicator color={theme.colors.primary} style={{ marginVertical: 40 }} />
+              ) : prescriptionPdfError ? (
+                <Text style={styles.reportExtractionError}>{prescriptionPdfError}</Text>
+              ) : prescriptionPdfUrl ? (
+                <View style={styles.reportSourceFrame}>
+                  <iframe src={prescriptionPdfUrl} style={{ width: '100%', height: '100%', border: 'none' }} title="Prescription PDF" />
+                  <TouchableOpacity
+                    style={styles.reportDownloadBtn}
+                    onPress={() => {
+                      const link = document.createElement('a');
+                      link.href = prescriptionPdfUrl;
+                      link.download = `${selectedReportForReview.extractedData?.prescriptionNumber || 'prescription'}.pdf`;
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Download prescription PDF"
+                  >
+                    <Download color="#ffffff" size={16} />
+                    <Text style={styles.reportDownloadBtnText}>Download Prescription PDF</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null
             ) : selectedReportForReview?.hasOriginalFile === false ? (
               <View style={{ padding: 20, gap: 10, alignItems: 'center', justifyContent: 'center' }}>
                 <Text style={{ fontSize: 14, fontWeight: '700', color: theme.colors.text, textAlign: 'center' }}>

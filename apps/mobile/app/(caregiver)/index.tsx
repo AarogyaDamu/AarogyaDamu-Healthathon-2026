@@ -1,38 +1,34 @@
-import React, { useState, useCallback, useEffect } from 'react';
-import {
-  ScrollView,
-  Text,
-  TouchableOpacity,
-  View,
-  Image,
-  RefreshControl,
-  ActivityIndicator,
-  StyleSheet,
-  Modal,
-} from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import {
-  Heart,
-  Users,
-  Calendar,
-  Clock,
-  ShieldCheck,
-  ChevronDown,
-  CheckCircle2,
-  AlertCircle,
-  Pill,
-  Activity,
-  CheckSquare,
-  Lock,
-  ArrowRight,
-  Sparkles,
+    Activity,
+    AlertCircle,
+    CheckCircle2,
+    CheckSquare,
+    ChevronDown,
+    Clock,
+    Lock,
+    Pill,
+    ShieldCheck,
+    Users
 } from 'lucide-react-native';
-import { theme } from '../../src/theme';
+import React, { useCallback, useState } from 'react';
 import {
-  caregiverApi,
-  CaregiverPatient,
-  CaregiverDashboardData,
+    ActivityIndicator,
+    Image,
+    Modal,
+    RefreshControl,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    View,
+} from 'react-native';
+import {
+    caregiverApi,
+    CaregiverDashboardData,
+    CaregiverPatient,
 } from '../../src/api/caregiver';
+import { theme } from '../../src/theme';
 
 export default function CaregiverHomeScreen() {
   const [patients, setPatients] = useState<CaregiverPatient[]>([]);
@@ -154,9 +150,9 @@ export default function CaregiverHomeScreen() {
             source={require('../../assets/brand/mark_primary_gradient_512.png')}
             style={styles.headerBrandMark}
             resizeMode="contain"
-            accessibilityLabel="AarogyaDamu Mark"
+            accessibilityLabel="Diabetes Care Mark"
           />
-          <Text style={styles.brandSubtitlePill}>AAROGYADAMU CAREGIVER</Text>
+          <Text style={styles.brandSubtitlePill}>DIABETES CARE • CAREGIVER</Text>
         </View>
         <Text style={styles.title}>Caregiver Workspace</Text>
         <Text style={styles.subtitle}>
@@ -182,7 +178,7 @@ export default function CaregiverHomeScreen() {
               <Text style={styles.selectorName}>{currentPatient?.name || 'Select Patient'}</Text>
               <Text style={styles.selectorSub}>
                 {currentPatient?.relationship ? `${currentPatient.relationship} • ` : ''}
-                {currentPatient?.diabetesType?.replace(/_/g, ' ') || 'Type 2 Diabetes'}
+                {currentPatient?.diabetesType && currentPatient.diabetesType !== 'UNKNOWN' ? currentPatient.diabetesType.replace(/_/g, ' ') : 'Not recorded'}
               </Text>
             </View>
             {patients.length > 1 && (
@@ -216,7 +212,7 @@ export default function CaregiverHomeScreen() {
           <Text style={styles.emptyTitle}>No Authorized Patients Linked</Text>
           <Text style={styles.emptyBody}>
             You do not currently have any active caregiver delegations.
-            Ask your family member to invite your email address from their AarogyaDamu Profile under "Caregiver Access Manager".
+            Ask your family member to invite your email address from their Diabetes Care Profile under "Caregiver Access Manager".
           </Text>
           <TouchableOpacity style={styles.retryButton} onPress={loadData}>
             <Text style={styles.retryButtonText}>Check for Invitations</Text>

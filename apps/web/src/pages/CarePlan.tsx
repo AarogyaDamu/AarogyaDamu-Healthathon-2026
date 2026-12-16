@@ -45,7 +45,7 @@ export default function CarePlanPage({ onNavigate }: { onNavigate?: (tab: string
   const [builderMode, setBuilderMode] = useState<'NEW' | 'REVISE' | 'EDIT_DRAFT'>('NEW');
   const [selectedPlanForRevision, setSelectedPlanForRevision] = useState<CarePlan | null>(null);
   const [builderTitle, setBuilderTitle] = useState('');
-  const [builderDiagnosis, setBuilderDiagnosis] = useState('Type 2 Diabetes Mellitus');
+  const [builderDiagnosis, setBuilderDiagnosis] = useState('Not recorded');
   const [builderSummary, setBuilderSummary] = useState('');
   const [builderInstructions, setBuilderInstructions] = useState('');
   const [builderReviewDate, setBuilderReviewDate] = useState('');
@@ -78,7 +78,7 @@ export default function CarePlanPage({ onNavigate }: { onNavigate?: (tab: string
             const pts = docDash.patients.map((p: any) => ({
               id: p.patientId || p.id,
               name: p.name || p.fullName || 'Patient',
-              diabetesType: p.diabetesType || 'Type 2 Diabetes',
+              diabetesType: p.diabetesType && p.diabetesType !== 'UNKNOWN' ? p.diabetesType : 'Not recorded',
             }));
             setDoctorPatients(pts);
 
@@ -137,8 +137,8 @@ export default function CarePlanPage({ onNavigate }: { onNavigate?: (tab: string
 
   const openNewPlanModal = () => {
     setBuilderMode('NEW');
-    setBuilderTitle('Personalized Type 2 Diabetes Management Plan');
-    setBuilderDiagnosis('Type 2 Diabetes Mellitus');
+    setBuilderTitle('Personalized Diabetes Management Plan');
+    setBuilderDiagnosis('Not recorded');
     setBuilderSummary('Daily glycemic continuity, diet monitoring, and activity schedule.');
     setBuilderInstructions('Check morning fasting glucose before breakfast; take evening walk 25 mins.');
     const d = new Date();
@@ -182,7 +182,7 @@ export default function CarePlanPage({ onNavigate }: { onNavigate?: (tab: string
     setSelectedPlanForRevision(plan);
     setBuilderMode('REVISE');
     setBuilderTitle(`${plan.title} (Revision v${plan.version + 1})`);
-    setBuilderDiagnosis(plan.diagnosis || 'Type 2 Diabetes Mellitus');
+    setBuilderDiagnosis(plan.diagnosis || 'Not recorded');
     setBuilderSummary(plan.summary || '');
     setBuilderInstructions(plan.doctorInstructions || '');
     const d = new Date();
@@ -352,7 +352,7 @@ export default function CarePlanPage({ onNavigate }: { onNavigate?: (tab: string
               >
                 {doctorPatients.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.diabetesType || 'Type 2 Diabetes'})
+                    {p.name} ({p.diabetesType && p.diabetesType !== 'UNKNOWN' ? p.diabetesType : 'Not recorded'})
                   </option>
                 ))}
               </select>
@@ -377,7 +377,7 @@ export default function CarePlanPage({ onNavigate }: { onNavigate?: (tab: string
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
               <span className="text-[10px] font-black uppercase tracking-wider text-teal-700">
-                {activePlan.diagnosis || 'Type 2 Diabetes Mellitus'}
+                {activePlan.diagnosis || 'Not recorded'}
               </span>
               <h2 className="text-lg font-bold text-slate-900 mt-0.5">{activePlan.title}</h2>
               {activePlan.summary && (

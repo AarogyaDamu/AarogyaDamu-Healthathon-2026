@@ -90,6 +90,11 @@ model User {
   clinicalReviewsInitial   ClinicalReviewEncounter[] @relation("InitialClinicianReviews")
   clinicalReviewsApproved  ClinicalReviewEncounter[] @relation("DoctorApprovedReviews")
 
+  // Real-time Prescriptions & Notification Outbox
+  prescriptionsAsPatient   Prescription[]            @relation("PatientPrescriptions")
+  prescriptionsAsDoctor    Prescription[]            @relation("DoctorPrescriptions")
+  notificationOutbox       NotificationOutbox[]
+
   @@index([isActive])
 }
 
@@ -164,7 +169,7 @@ model PatientProfile {
   fullName              String
   dateOfBirth           DateTime?
   diabetesType          String   @default("UNKNOWN")
-  diagnosisYear         Int?     @default(2021)
+  diagnosisYear         Int?
   primaryClinician      String?  @default("Unassigned")
   knownAllergies        String?  @default("None documented")
   targetFastingMin      Float    @default(80)
@@ -512,7 +517,8 @@ model Appointment {
   initiatedById         String?
   authorizationConsentId String?
   authorizedAt          DateTime?
-  scheduledAt           DateTime
+  scheduledAt           DateTime @db.Timestamptz(3)
+  timeZone              String   @default("Asia/Kolkata")
   durationMinutes       Int       @default(30)
   reason                String
   visitType             String    @default("CHECKUP")
@@ -549,6 +555,7 @@ model DoctorAvailability {
   slotDurationMinutes Int      @default(30)
   isActive            Boolean  @default(true)
   clinicName          String?  @default("Apollo Sugar Clinic, Pune")
+  timeZone            String   @default("Asia/Kolkata")
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
@@ -685,14 +692,72 @@ model CareNotification {
   metadata       String?   // JSON serialized payload / privacy preview
   isRead         Boolean   @default(false)
   readAt         DateTime?
+  idempotencyKey String?   @unique
   createdAt      DateTime  @default(now())
 
-  user User @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  user   User                 @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
+  outbox NotificationOutbox[]
 
   @@index([userId, isRead, createdAt])
   @@index([userId, category])
   @@index([patientId])
   @@index([deliveryStatus, scheduledFor])
+}
+
+// ==========================================
+// 28. STRUCTURED PRESCRIPTIONS & NOTIFICATION OUTBOX
+// ==========================================
+model Prescription {
+  id                 String    @id @default(uuid())
+  prescriptionNumber String    @unique
+  patientId          String
+  doctorId           String
+  practiceId         String?
+  consultationNoteId String?
+  healthDocumentId   String?
+  clinicName         String?
+  facilityName       String?
+  status             String    @default("DRAFT") // DRAFT, ISSUED, CORRECTED, CANCELLED, DISCONTINUED
+  itemsJson          String
+  notes              String?
+  reasonForChange    String?
+  supersedesId       String?
+  issuedAt           DateTime?
+  approvedAt         DateTime?
+  approvedBy         String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  patient User @relation("PatientPrescriptions", fields: [patientId], references: [id], onDelete: Cascade)
+  doctor  User @relation("DoctorPrescriptions", fields: [doctorId], references: [id], onDelete: Restrict)
+
+  @@index([patientId, status, issuedAt])
+  @@index([doctorId, createdAt])
+  @@index([consultationNoteId])
+  @@index([healthDocumentId])
+}
+
+model NotificationOutbox {
+  id               String   @id @default(uuid())
+  notificationId   String
+  userId           String
+  channel          String   // PUSH_EXPO, PUSH_WEB
+  status           String   @default("PENDING") // PENDING, DISPATCHED, DELIVERED, FAILED, DEAD_LETTER
+  attemptCount     Int      @default(0)
+  maxAttempts      Int      @default(5)
+  nextAttemptAt    DateTime @default(now())
+  lastError        String?
+  providerTicketId String?
+  receiptStatus    String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  notification CareNotification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([userId, status])
+  @@index([notificationId])
 }
 
 // ==========================================
@@ -1292,6 +1357,35 @@ model ClinicalReviewEncounter {
 
   @@index([patientId, createdAt])
   @@index([practiceId, status])
+}
+
+// ==========================================
+// 31. PRIVACY-MINIMIZED USAGE MONITORING
+// ==========================================
+
+model UsageAnalyticsEvent {
+  id             String   @id @default(uuid())
+  practiceId     String?
+  actorPseudoId  String?
+  surface        String   // DOCTOR_PORTAL | PATIENT_PORTAL | ANDROID_APP | API
+  eventType      String
+  sessionId      String?
+  devicePseudoId String?
+  appVersion     String?
+  osVersion      String?
+  durationMs     Int?
+  success        Boolean  @default(true)
+  errorCategory  String?
+  metadataJson   String?
+  occurredAt     DateTime @default(now())
+  retainUntil    DateTime
+
+  @@index([surface, occurredAt])
+  @@index([eventType, occurredAt])
+  @@index([practiceId, occurredAt])
+  @@index([devicePseudoId, occurredAt])
+  @@index([actorPseudoId, occurredAt])
+  @@index([retainUntil])
 }
 
 

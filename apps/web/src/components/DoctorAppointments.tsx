@@ -34,6 +34,7 @@ import type {
   DoctorScheduleSetting,
   DoctorTimeOffItem,
 } from '../api/types';
+import { assessIntakeCompletion, clinicLocalDateAndTime, clinicLocalDateTimeToInstant, CLINIC_TIME_ZONE, formatClinicDateTime } from '@aarogyadamu/contracts';
 
 interface Props {
   onSelectPatient?: (patientId: string) => void;
@@ -219,12 +220,13 @@ export default function DoctorAppointments({ onSelectPatient }: Props) {
     setSubmittingAction(true);
     setError(null);
     try {
-      const combinedIso = new Date(`${rescheduleDate}T${rescheduleTime}:00`).toISOString();
+      const zone = reschedulingAppt.timeZone || CLINIC_TIME_ZONE;
+      const combinedIso = clinicLocalDateTimeToInstant(rescheduleDate, rescheduleTime, zone).toISOString();
       await updateAppointmentStatus(reschedulingAppt.id, {
         status: 'RESCHEDULED',
         newScheduledAt: combinedIso,
       });
-      setSuccessNotice(`Appointment rescheduled to ${new Date(combinedIso).toLocaleString()}.`);
+      setSuccessNotice(`Appointment rescheduled to ${formatClinicDateTime(combinedIso, zone)} (${zone}).`);
       setTimeout(() => setSuccessNotice(null), 4000);
       setReschedulingAppt(null);
       setRescheduleDate('');
@@ -542,6 +544,8 @@ export default function DoctorAppointments({ onSelectPatient }: Props) {
           {filteredAppointments.map((appt) => {
             const scheduled = new Date(appt.scheduledAt);
             const hasQuestionnaire = !!appt.questionnaireResponse;
+            const intakeStatus = appt.questionnaireResponse?._intake?.status || assessIntakeCompletion(appt.questionnaireResponse || {}).status;
+            const clinicTimeZone = appt.timeZone || CLINIC_TIME_ZONE;
             const patientDisplayName = getPatientDisplayName(appt.patientName);
             const patientRef = getPatientReference(appt);
 
@@ -568,7 +572,7 @@ export default function DoctorAppointments({ onSelectPatient }: Props) {
                     {hasQuestionnaire && (
                       <span className="px-2.5 py-0.5 text-xs font-medium rounded-full bg-slate-100 text-slate-700 border border-slate-200 flex items-center gap-1.5">
                         <FileText className="h-3 w-3 text-teal-600" />
-                        18-Question Intake Complete
+                        Intake {intakeStatus.replace(/_/g, ' ')}
                       </span>
                     )}
                   </div>
@@ -591,17 +595,7 @@ export default function DoctorAppointments({ onSelectPatient }: Props) {
                 <div className="flex flex-wrap items-center gap-y-2 gap-x-5 text-xs text-slate-600">
                   <span className="flex items-center gap-1.5 font-semibold text-slate-900">
                     <Clock className="h-4 w-4 text-teal-600 shrink-0" />
-                    {scheduled.toLocaleDateString('en-IN', {
-                      weekday: 'short',
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })}{' '}
-                    at{' '}
-                    {scheduled.toLocaleTimeString('en-IN', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}{' '}
+                    {formatClinicDateTime(scheduled, clinicTimeZone)} ({clinicTimeZone}){' '}
                     <span className="font-normal text-slate-500">({appt.durationMinutes} mins)</span>
                   </span>
 
@@ -728,8 +722,9 @@ export default function DoctorAppointments({ onSelectPatient }: Props) {
                         type="button"
                         onClick={() => {
                           setReschedulingAppt(appt);
-                          setRescheduleDate(appt.scheduledAt.slice(0, 10));
-                          setRescheduleTime(new Date(appt.scheduledAt).toTimeString().slice(0, 5));
+                          const local = clinicLocalDateAndTime(appt.scheduledAt, appt.timeZone || CLINIC_TIME_ZONE);
+                          setRescheduleDate(local.date);
+                          setRescheduleTime(local.time);
                         }}
                         disabled={submittingAction}
                         className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition-colors inline-flex items-center gap-1.5 shadow-2xs"
@@ -788,7 +783,7 @@ export default function DoctorAppointments({ onSelectPatient }: Props) {
             <div className="p-4 bg-teal-50/70 border-b border-teal-100 flex items-start gap-3">
               <Info className="h-5 w-5 text-teal-600 shrink-0 mt-0.5" />
               <p className="text-xs text-slate-700 leading-relaxed">
-                <strong>Clinical Protocol Notice:</strong> This 18-question screening intake was completed by the patient in accordance with the AarogyaDamu pre-consultation protocol. Answers are for clinical preparation only and do not constitute a diagnostic directive.
+                <strong>Clinical Protocol Notice:</strong> Intake status: {selectedQuestionnaireAppt.questionnaireResponse?._intake?.status || assessIntakeCompletion(selectedQuestionnaireAppt.questionnaireResponse || {}).status}. Unanswered required questions remain incomplete. Answers are for clinical preparation only and do not constitute a diagnostic directive.
               </p>
             </div>
 

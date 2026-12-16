@@ -44,7 +44,7 @@ export default function PrivacyScreen() {
 
         <Text style={styles.title}>Your Health Privacy & Consent</Text>
         <Text style={styles.description}>
-          AarogyaDamu puts you in full control of your health information. Here is our promise to you in plain language.
+          Diabetes Care puts you in full control of your health information. Here is our promise to you in plain language.
         </Text>
 
         {/* Clear Highlight Cards */}
@@ -103,7 +103,7 @@ export default function PrivacyScreen() {
           accessible={true}
           accessibilityRole="checkbox"
           accessibilityState={{ checked: agreedStorage }}
-          accessibilityLabel="I consent to securely saving my diabetes readings and lab reports in AarogyaDamu"
+          accessibilityLabel="I consent to securely saving my diabetes readings and lab reports in Diabetes Care"
         >
           {agreedStorage ? (
             <CheckSquare color={theme.colors.primary} size={22} />
@@ -111,7 +111,7 @@ export default function PrivacyScreen() {
             <Square color={theme.colors.border} size={22} />
           )}
           <Text style={styles.consentText}>
-            I consent to securely saving my blood sugar readings and lab reports in AarogyaDamu to manage my care.
+            I consent to securely saving my blood sugar readings and lab reports in Diabetes Care to manage my care.
           </Text>
         </TouchableOpacity>
 
@@ -172,7 +172,7 @@ export default function PrivacyScreen() {
                 <>
                   <Text style={styles.policySectionHeading}>1. Purpose-Bound Collection</Text>
                   <Text style={styles.policySectionBody}>
-                    AarogyaDamu processes your glucose logs, HbA1c values, and medical reports exclusively for the purpose of continuous diabetes management, care planning, and clinician consultation.
+                    Diabetes Care processes your glucose logs, HbA1c values, and medical reports exclusively for the purpose of continuous diabetes management, care planning, and clinician consultation.
                   </Text>
                   <Text style={styles.policySectionHeading}>2. Your Rights Under DPDP</Text>
                   <Text style={styles.policySectionBody}>
@@ -187,7 +187,7 @@ export default function PrivacyScreen() {
                 <>
                   <Text style={styles.policySectionHeading}>1. Health Management Disclaimer</Text>
                   <Text style={styles.policySectionBody}>
-                    AarogyaDamu is a personal health management companion. It does not replace professional medical advice, clinical diagnosis, or emergency healthcare services.
+                    Diabetes Care is a personal health management companion. It does not replace professional medical advice, clinical diagnosis, or emergency healthcare services.
                   </Text>
                   <Text style={styles.policySectionHeading}>2. Account Responsibility</Text>
                   <Text style={styles.policySectionBody}>

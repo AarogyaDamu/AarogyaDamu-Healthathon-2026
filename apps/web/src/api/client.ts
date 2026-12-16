@@ -20,6 +20,8 @@ import type {
   CgmUploadCsvResponse,
   CgmTimeframe,
   CgmTargetRangeType,
+  UsageEventIngestInput,
+  UsageMonitoringSummaryResponse,
 } from './types';
 
 const viteEnv = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
@@ -44,9 +46,15 @@ if (viteEnv.PROD && (viteEnv.VITE_APP_ENV === 'staging' || viteEnv.VITE_APP_ENV 
   }
 }
 export function resolveApiBaseUrl(rawUrl?: string): string {
-  const configured = (rawUrl || viteEnv.VITE_API_URL || 'http://localhost:4000/api')
+  const configured = (rawUrl || viteEnv.VITE_API_URL || '')
     .trim()
     .replace(/\/+$/, '');
+  if (!configured) {
+    if (viteEnv.PROD) {
+      throw new Error('API URL must be configured through VITE_API_URL.');
+    }
+    return 'https://invalid.local/api';
+  }
   return configured.endsWith('/api') ? configured : `${configured}/api`;
 }
 
@@ -156,6 +164,17 @@ export function hasExistingSession(): boolean {
   if (getAuthToken()) return true;
   if (getStoredRefreshToken()) return true;
   if (getCsrfToken()) return true;
+  try {
+    return localStorage.getItem(SESSION_ACTIVE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+// A CSRF token alone can be left behind by an interrupted login. Only a
+// previously established session should produce an expiry notice.
+function hadConfirmedSession(): boolean {
+  if (inMemoryAccessToken || getStoredToken() || getStoredRefreshToken()) return true;
   try {
     return localStorage.getItem(SESSION_ACTIVE_KEY) === 'true';
   } catch {
@@ -298,9 +317,9 @@ export async function refreshAccessToken(): Promise<string | null> {
       clearTimeout(timeoutId);
     }
 
-    if (response.status === 401 || response.status === 403) {
-      // Confirmed session expired or revoked on server
-      const hadSession = hasExistingSession();
+    if (response.status === 401) {
+      // Confirmed session expired or revoked on server.
+      const hadSession = hadConfirmedSession();
       clearAuthToken();
       if (hadSession) {
         window.dispatchEvent(
@@ -308,6 +327,24 @@ export async function refreshAccessToken(): Promise<string | null> {
             detail: { message: 'Your session has expired. Please sign in again.' },
           })
         );
+      }
+      return null;
+    }
+
+    if (response.status === 403) {
+      // CSRF rejection is an authentication failure for cookie refresh. A
+      // different permission failure must not erase the local session.
+      let errorData: { error?: string } | null = null;
+      try { errorData = await response.json(); } catch {}
+      if (errorData?.error !== 'CSRF validation failed for cookie-based session refresh.') {
+        throw new ApiError(403, 'Session refresh was denied by the server.', errorData);
+      }
+      const hadSession = hadConfirmedSession();
+      clearAuthToken();
+      if (hadSession) {
+        window.dispatchEvent(new CustomEvent('aarogyadamu:session_expired', {
+          detail: { message: 'Your session has expired. Please sign in again.' },
+        }));
       }
       return null;
     }
@@ -365,6 +402,7 @@ export async function apiFetch<T>(
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     'X-Aarogyadamu-Environment': viteEnv.VITE_APP_ENV || 'development',
     'X-Request-Id': requestId,
+    'X-Client-Surface': 'doctor_web',
     ...((options.headers as Record<string, string>) || {}),
   };
 
@@ -460,7 +498,7 @@ export async function apiFetch<T>(
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown network failure';
         window.dispatchEvent(new CustomEvent('aarogyadamu:offline', { detail: { message } }));
-        throw new ApiError(0, 'Unable to refresh the AarogyaDamu session.');
+        throw new ApiError(0, 'Unable to refresh the Diabetes Care session.');
       }
 
       if (refreshedToken) {
@@ -474,7 +512,7 @@ export async function apiFetch<T>(
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown network failure';
           window.dispatchEvent(new CustomEvent('aarogyadamu:offline', { detail: { message } }));
-          throw new ApiError(0, 'Unable to connect to the AarogyaDamu server.');
+          throw new ApiError(0, 'Unable to connect to the Diabetes Care server.');
         }
       }
     }
@@ -505,7 +543,7 @@ export async function apiFetch<T>(
       throw new ApiError(401, authErrorMessage, errorData);
     }
 
-    const hadSession = hasExistingSession();
+    const hadSession = hadConfirmedSession();
     clearAuthToken();
     if (hadSession) {
       window.dispatchEvent(
@@ -776,7 +814,9 @@ export async function getCurrentPractice(): Promise<{
   membershipId?: string;
   role?: string;
   practice?: any;
+  facilities?: any[];
   activeStaffCount?: number;
+  practiceAttributionToken?: string;
 }> {
   return apiFetch('/practice/current');
 }
@@ -806,6 +846,99 @@ export async function addPracticeStaff(email: string, role: string = 'RECEPTIONI
   });
 }
 
+export async function removePracticeStaff(userId: string): Promise<any> {
+  return apiFetch(`/practice/staff/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function invitePracticeStaffMember(payload: {
+  email: string;
+  role: 'DOCTOR' | 'RECEPTIONIST';
+  fullName?: string;
+}): Promise<{
+  success: boolean;
+  requiresActivation: boolean;
+  activationToken: string | null;
+  expiresAt: string | null;
+  membership: any;
+}> {
+  return apiFetch('/practice/staff/invite', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updatePracticeFacilities(facilities: Array<{
+  id: string;
+  name: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  phone?: string;
+  isPrimary?: boolean;
+}>): Promise<{ success: boolean; facilities: any[] }> {
+  return apiFetch('/practice/facilities', {
+    method: 'PUT',
+    body: JSON.stringify({ facilities }),
+  });
+}
+
+export async function provisionClinicPatient(payload: {
+  email: string;
+  fullName: string;
+  phone?: string;
+  emergencyContactName?: string;
+  dateOfBirth?: string;
+  diabetesType?: string;
+  diagnosisYear?: number | null;
+  knownAllergies?: string;
+  medicalHistory?: string;
+  existingConditions?: string;
+  currentMedications?: string;
+  preferredLanguage?: string;
+  consentAcknowledged?: boolean;
+}): Promise<{
+  success: boolean;
+  patient: { id: string; email: string };
+  activationToken: string;
+  expiresAt: string;
+  emailSent?: boolean;
+  practiceAttributionToken?: string;
+}> {
+  return apiFetch('/practice/patients/provision', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getClinicPatients(): Promise<{ success: boolean; patients: any[] }> {
+  return apiFetch('/practice/patients');
+}
+
+export async function assignClinicPatient(payload: {
+  patientId: string;
+  doctorId: string;
+  deactivatePrevious?: boolean;
+}): Promise<{ success: boolean; assignment: any }> {
+  return apiFetch('/practice/patients/assign', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function activateClinicAccount(payload: {
+  token: string;
+  password: string;
+  email?: string;
+}): Promise<{ success: boolean; email?: string; isClinician?: boolean; message: string }> {
+  return apiFetch('/practice/activate-account', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function getConsultationTemplates(): Promise<{ success: boolean; templates: any[] }> {
   return apiFetch('/consultations/workspace/templates');
 }
@@ -819,6 +952,31 @@ export async function finalizeConsultationWorkspace(payload: any): Promise<any> 
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export async function saveConsultationDraft(payload: any): Promise<any> {
+  return apiFetch('/consultations/workspace/draft', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function approveConsultationDraft(noteId: string): Promise<any> {
+  return apiFetch(`/consultations/workspace/${noteId}/approve`, {
+    method: 'POST',
+    body: JSON.stringify({ approved: true }),
+  });
+}
+
+export async function createPrescriptionDraft(payload: any): Promise<any> {
+  return apiFetch('/prescriptions', {
+    method: 'POST',
+    body: JSON.stringify({ ...payload, authorizeAndIssue: false }),
+  });
+}
+
+export async function issuePrescriptionDraft(prescriptionId: string): Promise<any> {
+  return apiFetch(`/prescriptions/${prescriptionId}/issue`, { method: 'POST' });
 }
 
 export async function getCopilotPatientSummary(patientId: string, timeframeDays: number = 90): Promise<any> {
@@ -1072,6 +1230,45 @@ export async function reviewOcrJob(
   return apiFetch(`/ocr/jobs/${jobId}/review`, {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+// ==========================================
+// OWNER USAGE MONITORING & TELEMETRY
+// ==========================================
+
+export async function recordWebUsageEvent(payload: UsageEventIngestInput): Promise<void> {
+  try {
+    await apiFetch<{ accepted: boolean }>('/monitoring/events', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Non-blocking telemetry
+  }
+}
+
+export async function getUsageMonitoringSummary(params?: {
+  startDate?: string;
+  endDate?: string;
+}): Promise<UsageMonitoringSummaryResponse> {
+  const qs = new URLSearchParams();
+  if (params?.startDate) qs.set('startDate', params.startDate);
+  if (params?.endDate) qs.set('endDate', params.endDate);
+  const query = qs.toString();
+  return apiFetch<UsageMonitoringSummaryResponse>(`/monitoring/summary${query ? `?${query}` : ''}`);
+}
+
+export async function exportUsageMonitoringReport(params: {
+  startDate?: string;
+  endDate?: string;
+  format: 'csv' | 'json';
+}): Promise<Blob> {
+  const qs = new URLSearchParams({ format: params.format });
+  if (params.startDate) qs.set('startDate', params.startDate);
+  if (params.endDate) qs.set('endDate', params.endDate);
+  return apiFetch<Blob>(`/monitoring/export?${qs.toString()}`, {
+    responseType: 'blob',
   });
 }
 

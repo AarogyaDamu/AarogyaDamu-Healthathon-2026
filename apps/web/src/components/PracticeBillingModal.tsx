@@ -558,7 +558,7 @@ export const PracticeBillingModal: FC<Props> = ({ patients, onClose }) => {
                   </div>
                   <div>
                     <h3 className="text-base font-headline font-bold text-on-surface tracking-tight">
-                      AarogyaDamu Clinical Care
+                      Diabetes Care Clinical Services
                     </h3>
                     <p className="text-xs font-body text-on-surface-variant">Official Consultation Encounter Receipt</p>
                   </div>
@@ -641,7 +641,7 @@ export const PracticeBillingModal: FC<Props> = ({ patients, onClose }) => {
               </div>
 
               <p className="text-[11px] font-body text-on-surface-variant/80 text-center leading-relaxed">
-                Computer-generated receipt • GST exempt under Healthcare Clinical Services • Stored securely in AarogyaDamu Health Vault
+                Computer-generated receipt • GST exempt under Healthcare Clinical Services • Stored securely in Diabetes Care Health Vault
               </p>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-outline-variant/20">

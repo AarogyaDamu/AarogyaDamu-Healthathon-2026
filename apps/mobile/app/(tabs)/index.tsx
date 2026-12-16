@@ -1,45 +1,35 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import {
-  View,
-  Text,
-  Image,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  RefreshControl,
-  ActivityIndicator,
-  Platform,
-} from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import {
-  MessageSquare,
-  Calendar,
-  CheckCircle2,
-  Clock,
-  TrendingDown,
-  TrendingUp,
-  ChevronRight,
-  Pill,
-  ShieldAlert,
-  Bell,
-  Stethoscope,
-  Check,
-  Activity,
-  Sparkles,
-  Bot,
-  Heart,
-  ArrowRight,
-  Plus,
-  Mic,
-  FileText,
+    Bell,
+    Calendar,
+    Check,
+    CheckCircle2,
+    ChevronRight,
+    MessageSquare,
+    Pill,
+    ShieldAlert,
+    Sparkles,
+    TrendingDown
 } from 'lucide-react-native';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  mobileApiFetch,
-  getSelectedMobileRole,
+    ActivityIndicator,
+    Image,
+    RefreshControl,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TouchableOpacity,
+    View
+} from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useToast } from '../../components/ui/ToastProvider';
+import {
+    getSelectedMobileRole,
+    mobileApiFetch,
 } from '../../src/api/client';
 import { medicationApi, type MobileMedication } from '../../src/api/medications';
-import { useToast } from '../../components/ui/ToastProvider';
+import { trackDashboardSyncSuccess } from '../../src/api/monitoring';
 import { DamuAvatar } from '../../src/components/DamuAvatar';
 import { theme } from '../../src/theme';
 
@@ -103,6 +93,7 @@ export default function HomeScreen() {
   const [patient, setPatient] = useState<PatientSummary>({ name: 'Patient' });
   const [role, setRole] = useState<'PATIENT' | 'CAREGIVER'>('PATIENT');
   const [latestReading, setLatestReading] = useState<LatestObservation | null>(null);
+  const [recentGlucoseValues, setRecentGlucoseValues] = useState<number[]>([]);
   const [nextMedication, setNextMedication] = useState<MobileMedication | null>(null);
   const [tasks, setTasks] = useState<CareTaskItem[]>([]);
   const [doctorNote, setDoctorNote] = useState<DoctorNoteSnippet | null>(null);
@@ -110,6 +101,7 @@ export default function HomeScreen() {
   const [markingTaken, setMarkingTaken] = useState(false);
 
   const loadDashboardData = useCallback(async () => {
+    const syncStartedAt = Date.now();
     try {
       const [
         roleResult,
@@ -139,11 +131,21 @@ export default function HomeScreen() {
         if (dash.profile) {
           setPatient({
             name: dash.profile?.fullName || 'Patient',
-            diabetesType: dash.profile?.diabetesType || 'Type 2 Diabetes',
+            diabetesType: dash.profile?.diabetesType && dash.profile.diabetesType !== 'UNKNOWN' ? dash.profile.diabetesType : 'Not recorded',
             primaryClinician: dash.profile?.primaryClinician || 'Unassigned',
           });
         }
-        const latestGlucose = (dash.recentObservations || []).find((o: any) => o.type === 'BLOOD_GLUCOSE') || dash.recentObservations?.[0];
+        const sevenDaysAgoMs = Date.now() - 7 * 86_400_000;
+        const glucoseList = (dash.recentObservations || []).filter((o: any) => o.type === 'BLOOD_GLUCOSE');
+        const glucose7d = glucoseList
+          .filter((o: any) => {
+            const ts = new Date(o.observedAt || o.createdAt || 0).getTime();
+            return Number.isFinite(ts) && ts >= sevenDaysAgoMs && typeof o.numericValue === 'number';
+          })
+          .map((o: any) => o.numericValue as number);
+        setRecentGlucoseValues(glucose7d);
+
+        const latestGlucose = glucoseList[0] || dash.recentObservations?.[0];
         if (latestGlucose) {
           setLatestReading({
             id: latestGlucose.id,
@@ -179,6 +181,9 @@ export default function HomeScreen() {
 
       if (notifResult.status === 'fulfilled') {
         setUnreadNotifications(notifResult.value?.unreadCount || 0);
+      }
+      if (dashboardResult.status === 'fulfilled') {
+        void trackDashboardSyncSuccess(Date.now() - syncStartedAt);
       }
     } finally {
       setLoading(false);
@@ -285,9 +290,9 @@ export default function HomeScreen() {
               source={require('../../assets/brand/mark_primary_gradient_512.png')}
               style={styles.headerBrandMark}
               resizeMode="contain"
-              accessibilityLabel="AarogyaDamu Mark"
+              accessibilityLabel="Diabetes Care Mark"
             />
-            <Text style={styles.protocolHeaderTitle}>AarogyaDamu</Text>
+            <Text style={styles.protocolHeaderTitle}>Diabetes Care</Text>
           </View>
           <Text style={styles.protocolHeaderLabel} numberOfLines={1}>YOUR PERSONAL DIABETES MANAGEMENT COMPANION</Text>
         </View>
@@ -396,32 +401,62 @@ export default function HomeScreen() {
                     </View>
                   </View>
 
-                  {/* Time in Range Mini-Summary Bar */}
-                  <View style={styles.tirBarContainer}>
-                    <View style={styles.tirHeaderRow}>
-                      <Text style={styles.tirTitle}>82% Time in Range</Text>
-                      <Text style={styles.tirMeta}>Last 7 Days</Text>
-                    </View>
-                    <View style={styles.tirBarTrack}>
-                      <View style={[styles.tirSegment, { width: '82%', backgroundColor: theme.colors.primary }]} />
-                      <View style={[styles.tirSegment, { width: '12%', backgroundColor: theme.colors.tertiaryContainer }]} />
-                      <View style={[styles.tirSegment, { width: '6%', backgroundColor: theme.colors.errorBg }]} />
-                    </View>
-                    <View style={styles.tirLegendRow}>
-                      <View style={styles.tirLegendItem}>
-                        <View style={[styles.tirLegendDot, { backgroundColor: theme.colors.primary }]} />
-                        <Text style={styles.tirLegendText}>82% In-range</Text>
+                  {/* Time in Range Summary Bar (computed strictly from actual 7-day glucose logs) */}
+                  {(() => {
+                    const total = recentGlucoseValues.length;
+                    if (total < 2) {
+                      return (
+                        <View style={styles.tirBarContainer}>
+                          <View style={styles.tirHeaderRow}>
+                            <Text style={styles.tirTitle}>Time in Range</Text>
+                            <Text style={styles.tirMeta}>Last 7 Days</Text>
+                          </View>
+                          <Text style={styles.tirMeta}>
+                            Log at least 2 glucose readings in the last 7 days to compute range breakdown.
+                          </Text>
+                        </View>
+                      );
+                    }
+                    const inRangeCount = recentGlucoseValues.filter((v) => v >= 70 && v <= 180).length;
+                    const elevatedCount = recentGlucoseValues.filter((v) => v > 180 && v <= 250).length;
+                    const alertCount = recentGlucoseValues.length - inRangeCount - elevatedCount;
+                    const inRangePct = Math.round((inRangeCount / total) * 100);
+                    const elevatedPct = Math.round((elevatedCount / total) * 100);
+                    const alertPct = Math.max(0, 100 - inRangePct - elevatedPct);
+                    return (
+                      <View style={styles.tirBarContainer}>
+                        <View style={styles.tirHeaderRow}>
+                          <Text style={styles.tirTitle}>{inRangePct}% Time in Range</Text>
+                          <Text style={styles.tirMeta}>Last 7 Days ({total} logs)</Text>
+                        </View>
+                        <View style={styles.tirBarTrack}>
+                          {inRangePct > 0 && (
+                            <View style={[styles.tirSegment, { width: `${inRangePct}%` as any, backgroundColor: theme.colors.primary }]} />
+                          )}
+                          {elevatedPct > 0 && (
+                            <View style={[styles.tirSegment, { width: `${elevatedPct}%` as any, backgroundColor: theme.colors.tertiaryContainer }]} />
+                          )}
+                          {alertPct > 0 && (
+                            <View style={[styles.tirSegment, { width: `${alertPct}%` as any, backgroundColor: theme.colors.errorBg }]} />
+                          )}
+                        </View>
+                        <View style={styles.tirLegendRow}>
+                          <View style={styles.tirLegendItem}>
+                            <View style={[styles.tirLegendDot, { backgroundColor: theme.colors.primary }]} />
+                            <Text style={styles.tirLegendText}>{inRangePct}% In-range</Text>
+                          </View>
+                          <View style={styles.tirLegendItem}>
+                            <View style={[styles.tirLegendDot, { backgroundColor: theme.colors.tertiaryContainer }]} />
+                            <Text style={styles.tirLegendText}>{elevatedPct}% Elevated</Text>
+                          </View>
+                          <View style={styles.tirLegendItem}>
+                            <View style={[styles.tirLegendDot, { backgroundColor: theme.colors.errorBg }]} />
+                            <Text style={styles.tirLegendText}>{alertPct}% Alert (&lt;70 or &gt;250)</Text>
+                          </View>
+                        </View>
                       </View>
-                      <View style={styles.tirLegendItem}>
-                        <View style={[styles.tirLegendDot, { backgroundColor: theme.colors.tertiaryContainer }]} />
-                        <Text style={styles.tirLegendText}>12% Elevated</Text>
-                      </View>
-                      <View style={styles.tirLegendItem}>
-                        <View style={[styles.tirLegendDot, { backgroundColor: theme.colors.errorBg }]} />
-                        <Text style={styles.tirLegendText}>6% High</Text>
-                      </View>
-                    </View>
-                  </View>
+                    );
+                  })()}
 
                   <View style={styles.heroFooter}>
                     <Text style={styles.heroFooterLink}>

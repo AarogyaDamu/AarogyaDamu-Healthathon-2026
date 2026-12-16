@@ -144,6 +144,12 @@ export async function clearMobileToken(): Promise<void> {
 export async function logoutMobileSession(): Promise<void> {
   try {
     if (await getMobileToken()) {
+      try {
+        const { unregisterStoredPushToken } = await import('./services/notificationService');
+        await unregisterStoredPushToken();
+      } catch {
+        // Best-effort push token deactivation
+      }
       await mobileApiFetch('/auth/logout', { method: 'POST' });
     }
   } finally {
@@ -292,14 +298,16 @@ export function resolveApiBaseUrl(rawUrl?: string): string {
     }
   }
 
-  const rawConfigured = (apiUrl || 'http://localhost:4000/api')
+  const rawConfigured = (apiUrl || '')
     .trim()
     .replace(/\/+$/, '');
-  const configured = rawConfigured.endsWith('/api') ? rawConfigured : `${rawConfigured}/api`;
-
-  if (!configured) {
-    return Platform.OS === 'android' ? 'http://10.0.2.2:4000/api' : 'http://localhost:4000/api';
+  if (!rawConfigured) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('API URL must be configured through EXPO_PUBLIC_API_URL.');
+    }
+    return '/api';
   }
+  const configured = rawConfigured.endsWith('/api') ? rawConfigured : `${rawConfigured}/api`;
 
   if (Platform.OS === 'android') {
     return configured.replace(/\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i, '://10.0.2.2$2$3');
@@ -311,6 +319,7 @@ export function resolveApiBaseUrl(rawUrl?: string): string {
 export interface MobileApiFetchOptions extends RequestInit {
   timeoutMs?: number;
   onSlowRequest?: () => void;
+  responseType?: 'json' | 'blob';
 }
 
 interface RefreshSessionResponse {
@@ -361,7 +370,7 @@ async function rotateMobileRefreshToken(): Promise<RefreshSessionResponse | null
 }
 
 /**
- * Makes an authenticated request to the AarogyaDamu API.
+ * Makes an authenticated request to the Diabetes Care API.
  *
  * Automatically resolves 10.0.2.2 on Android emulators when localhost is configured.
  * Uses extended cold-start timeout (65s) for authentication/session hydration so
@@ -380,7 +389,7 @@ async function mobileApiFetchInternal<T = unknown>(
 
   const normalizedPath = path.trim().replace(/^\/?api(\/|$)/i, '').replace(/^\/+/, '');
   const url = `${baseUrl}/${normalizedPath}`;
-  const { timeoutMs: explicitTimeoutMs, onSlowRequest, ...fetchInit } = init;
+  const { timeoutMs: explicitTimeoutMs, onSlowRequest, responseType, ...fetchInit } = init;
   const headers = new Headers(fetchInit.headers);
   const requestId = headers.get('X-Request-Id') || generateMobileRequestId();
 
@@ -394,6 +403,12 @@ async function mobileApiFetchInternal<T = unknown>(
     headers.set(
       'X-Aarogyadamu-Environment',
       process.env.EXPO_PUBLIC_APP_ENV || 'development',
+    );
+  }
+  if (!headers.has('X-Client-Surface')) {
+    headers.set(
+      'X-Client-Surface',
+      Platform.OS === 'android' || Platform.OS === 'ios' ? 'android_app' : 'patient_web',
     );
   }
 
@@ -508,6 +523,10 @@ async function mobileApiFetchInternal<T = unknown>(
     }
 
     return undefined as T;
+  }
+
+  if (responseType === 'blob' && response.ok) {
+    return await response.blob() as T;
   }
 
   const responseText = await response.text();

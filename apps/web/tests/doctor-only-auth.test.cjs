@@ -100,7 +100,7 @@ test('doctor dashboard provides P0.2 Medication Vault & Clinical Reconciliation 
   assert.match(dashboard, /Patient Reported \(Unreviewed\)/);
 
   // Autonomous prescribing prevention guardrail
-  assert.match(dashboard, /AarogyaDamu does not act as an autonomous prescriber/);
+  assert.match(dashboard, /Diabetes Care does not act as an autonomous prescriber/);
 });
 
 test('doctor dashboard provides P0.3 Lifestyle Tracking & Digital Health Twin with read-only twin and data quality alerts', () => {
@@ -120,7 +120,7 @@ test('doctor dashboard provides P0.3 Lifestyle Tracking & Digital Health Twin wi
   // Read-only twin representation & clinical governance
   assert.match(dashboard, /Personal Digital Health Twin \(Read-Only Clinician View\)/);
   assert.match(dashboard, /PENDING_CLINICIAN_APPROVAL/);
-  assert.match(dashboard, /AarogyaDamu does not predict future glucose trajectories/);
+  assert.match(dashboard, /Diabetes Care does not predict future glucose trajectories/);
   assert.match(dashboard, /Correlations between lifestyle habits and glucose do not establish clinical causation/);
 
   // Data quality alerts display

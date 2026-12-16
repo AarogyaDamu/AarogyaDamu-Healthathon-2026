@@ -6,6 +6,8 @@ import { updateTenantContext } from '../db/tenantContext';
 import { NotificationPreferenceUpdateSchema, DevicePushTokenRegisterSchema } from '@aarogyadamu/contracts';
 import { logAuditEvent } from '../audit/auditLogger';
 import { NotificationService } from '../services/notificationService';
+import { realtimeNotificationHub } from '../services/realtimeNotificationHub';
+import { processPendingOutboxJobs } from '../services/notificationOutboxService';
 
 import { prisma } from '../db/prisma';
 export const notificationsRouter = Router();
@@ -85,6 +87,54 @@ notificationsRouter.get('/', async (req: Request, res: Response): Promise<void> 
   } catch (err: any) {
     const status = err instanceof AuthorizationError || err?.status === 403 ? 403 : 500;
     res.status(status).json({ error: err.message || 'Unable to retrieve notifications.' });
+  }
+});
+
+// 1b. GET /api/notifications/stream - Authenticated real-time SSE stream
+notificationsRouter.get('/stream', async (req: Request, res: Response): Promise<void> => {
+  const user = (req as any).user;
+  const sessionId = user?.sessionId;
+  if (!user?.id || !sessionId) {
+    res.status(401).json({ error: 'Authenticated session required for event stream.' });
+    return;
+  }
+
+  const session = await prisma.authSession.findUnique({
+    where: { id: sessionId },
+    select: { revokedAt: true, expiresAt: true },
+  });
+  if (!session || session.revokedAt || session.expiresAt.getTime() <= Date.now()) {
+    res.status(401).json({ error: 'Session expired or revoked.' });
+    return;
+  }
+
+  updateTenantContext({ userId: user.id, patientId: user.id });
+  realtimeNotificationHub.subscribe(user.id, sessionId, session.expiresAt, res);
+});
+
+// 1c. GET /api/notifications/outbox - View authenticated user's push outbox delivery statuses
+notificationsRouter.get('/outbox', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const authenticatedUserId = (req as any).user.id;
+    updateTenantContext({ userId: authenticatedUserId, patientId: authenticatedUserId });
+    const jobs = await prisma.notificationOutbox.findMany({
+      where: { userId: authenticatedUserId },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+    });
+    res.json({ jobs });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Unable to inspect outbox.' });
+  }
+});
+
+// 1d. POST /api/notifications/outbox/process - Trigger bounded outbox retry pass
+notificationsRouter.post('/outbox/process', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const result = await processPendingOutboxJobs();
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Outbox processing failed.' });
   }
 });
 

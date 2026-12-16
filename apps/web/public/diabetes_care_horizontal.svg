@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="Diabetes Care — Your Personal Diabetes Management Companion">
+  <title>Diabetes Care — Your Personal Diabetes Management Companion</title>
+  <defs>
+    <linearGradient id="dcDropGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14B8A6"/>
+      <stop offset="52%" stop-color="#0E7C7B"/>
+      <stop offset="100%" stop-color="#004D4D"/>
+    </linearGradient>
+    <linearGradient id="dcArcGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="55%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#004D4D"/>
+    </linearGradient>
+    <linearGradient id="dcWhiteArcGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#A7F3D0"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="dcBgTealGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0E7C7B"/>
+      <stop offset="100%" stop-color="#003D3D"/>
+    </linearGradient>
+    <linearGradient id="dcWordCare" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0D9488"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="dcWordCareLight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6EE7B7"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(46 49.9) scale(0.43)">
+  <g>
+    <path d="M 439.6 181.8 A 198 198 0 1 1 276.7 59.1" fill="none" stroke="url(#dcArcGrad)" stroke-width="30" stroke-linecap="round"/>
+    <circle cx="374" cy="98" r="20" fill="#10B981"/>
+    <path d="M 256 96 C 256 96 368 214 368 292 C 368 355 318 406 256 406 C 194 406 144 355 144 292 C 144 214 256 96 256 96 Z" fill="url(#dcDropGrad)"/>
+    <path d="M 170 298 L 205 298 L 234 236 L 266 340 L 298 274 L 342 274" fill="none" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="342" cy="274" r="11" fill="#A7F3D0"/>
+  </g></g>
+     <text x="310" y="194" font-family="Inter,Segoe UI,Arial,sans-serif" font-weight="700" font-size="108" letter-spacing="-0.025em"><tspan fill="#004D4D">Diabetes </tspan><tspan fill="url(#dcWordCare)">Care</tspan></text>
+     
+</svg>

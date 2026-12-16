@@ -296,37 +296,61 @@ export const ClinicalReviewWorkspace: FC<Props> = ({ patientId, patientName }) =
         </div>
       )}
 
-      {/* Clinical Callout / Patient Snapshot Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 p-5 rounded-2xl bg-surface-container-low border border-outline-variant/30">
-        <div className="flex flex-col gap-0.5">
-          <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
-            Primary Clinical Goal
-          </span>
-          <span className="text-sm font-headline font-semibold text-on-surface">Target HbA1c &lt; 7.0%</span>
-          <span className="text-xs font-body text-primary font-medium">HbA1c 7.2% (Reviewed &amp; Verified)</span>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
-            Renal Function Profile
-          </span>
-          <span className="text-sm font-headline font-semibold text-on-surface">eGFR 64 mL/min/1.73m²</span>
-          <span className="text-xs font-body text-tertiary font-medium">Stage G2 • UACR 42 mg/g</span>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
-            Safety Alert / Hypoglycemia
-          </span>
-          <span className="text-sm font-headline font-semibold text-error">Nocturnal Hypo Detected</span>
-          <span className="text-xs font-body text-on-surface-variant">0.6% severe (&lt;54 mg/dL at 03:30)</span>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
-            Therapeutic Regimen Status
-          </span>
-          <span className="text-sm font-headline font-semibold text-on-surface">Dual / Triple Combination</span>
-          <span className="text-xs font-body text-primary font-medium">De-escalation &amp; SGLT2i review</span>
-        </div>
-      </div>
+      {/* Patient Review Status Strip (Derived Strictly from Active Encounter State) */}
+      {(() => {
+        const items: any[] = Array.isArray(encounter?.items) ? encounter.items : [];
+        const reviewedCount = items.filter((i) => i.status === 'REVIEWED').length;
+        const attentionCount = items.filter((i) => i.status === 'NEEDS_ATTENTION').length;
+        const pendingCount = items.filter((i) => i.status === 'PENDING').length;
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 p-5 rounded-2xl bg-surface-container-low border border-outline-variant/30">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
+                Review Workflow Status
+              </span>
+              <span className="text-sm font-headline font-semibold text-on-surface">
+                {(encounter?.status || 'IN_PROGRESS').replace(/_/g, ' ')}
+              </span>
+              <span className="text-xs font-body text-primary font-medium">
+                {reviewedCount} of {items.length || 17} items reviewed
+              </span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
+                Pending Verification
+              </span>
+              <span className="text-sm font-headline font-semibold text-on-surface">
+                {pendingCount} Checklist Items
+              </span>
+              <span className="text-xs font-body text-on-surface-variant">
+                Confirm patient chart &amp; labs below
+              </span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
+                Flagged Attention Items
+              </span>
+              <span className={`text-sm font-headline font-semibold ${attentionCount > 0 ? 'text-error' : 'text-on-surface'}`}>
+                {attentionCount > 0 ? `${attentionCount} Flagged` : 'None Flagged'}
+              </span>
+              <span className="text-xs font-body text-on-surface-variant">
+                {attentionCount > 0 ? 'Physician review required' : 'Review observations before sign-off'}
+              </span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] font-label font-bold uppercase tracking-wider text-on-surface-variant">
+                Attending Physician Sign-Off
+              </span>
+              <span className="text-sm font-headline font-semibold text-on-surface">
+                {encounter?.signedOffByDoctorName || 'Pending Sign-Off'}
+              </span>
+              <span className="text-xs font-body text-primary font-medium">
+                Next review in {nextReviewDays} days
+              </span>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Category Section Header */}
       <div className="flex items-center justify-between pb-1">

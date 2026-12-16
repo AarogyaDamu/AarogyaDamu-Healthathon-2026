@@ -90,6 +90,7 @@ export default function CaregiverProfileScreen() {
       case 'VIEW_TASKS':
         return 'View Care Tasks';
       case 'COMPLETE_TASKS_ON_BEHALF':
+      case 'COMPLETE_TASKS':
         return 'Complete Tasks On Behalf';
       case 'VIEW_APPOINTMENTS':
       case 'VIEW_CONSULTATIONS':

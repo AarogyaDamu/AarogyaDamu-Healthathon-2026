@@ -21,8 +21,9 @@ import {
   saveMobileToken,
   setSelectedMobileRole,
 } from '../../src/api/client';
+import { trackLoginLatency } from '../../src/api/monitoring';
 
-type AuthMode = 'LOGIN' | 'REGISTER';
+type AuthMode = 'LOGIN' | 'REGISTER' | 'ACTIVATE';
 type SelectedMobileRole = 'PATIENT' | 'CAREGIVER';
 
 interface AuthResponse {
@@ -40,12 +41,14 @@ interface AuthResponse {
 }
 
 export default function AuthScreen() {
-  const params = useLocalSearchParams<{ mode?: string; role?: string }>();
-  const initialMode: AuthMode = params.mode === 'signup' ? 'REGISTER' : 'LOGIN';
+  const params = useLocalSearchParams<{ mode?: string; role?: string; activate?: string; email?: string }>();
+  const initialMode: AuthMode = params.activate ? 'ACTIVATE' : params.mode === 'signup' ? 'REGISTER' : 'LOGIN';
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [selectedRole, setSelectedRole] = useState<SelectedMobileRole>('PATIENT');
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(params.email || '');
+  const [activationToken, setActivationToken] = useState(params.activate || '');
+  const [activationSuccessNotice, setActivationSuccessNotice] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -77,14 +80,50 @@ export default function AuthScreen() {
   }, []);
 
   const isRegister = mode === 'REGISTER';
+  const isActivate = mode === 'ACTIVATE';
 
   async function handleSubmit() {
     if (submittingRef.current || loading || cooldownSeconds > 0) {
       return;
     }
     setError('');
+    setActivationSuccessNotice('');
 
     const normalizedEmail = email.trim().toLowerCase();
+
+    if (isActivate) {
+      if (!activationToken.trim() || activationToken.trim().length < 16) {
+        setError('Enter the valid single-use activation token provided by your clinic.');
+        return;
+      }
+      if (password.length < 10) {
+        setError('Create a password with at least 10 characters.');
+        return;
+      }
+      submittingRef.current = true;
+      setLoading(true);
+      try {
+        const res = await mobileApiFetch<{ success: boolean; email?: string }>('/practice/activate-account', {
+          method: 'POST',
+          body: JSON.stringify({
+            token: activationToken.trim(),
+            password,
+            ...(normalizedEmail ? { email: normalizedEmail } : {}),
+          }),
+        });
+        if (res.email) setEmail(res.email);
+        setPassword('');
+        setActivationToken('');
+        setMode('LOGIN');
+        setActivationSuccessNotice('Account activated. Sign in using your email and newly set password.');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Unable to activate account.');
+      } finally {
+        submittingRef.current = false;
+        setLoading(false);
+      }
+      return;
+    }
 
     if (isRegister && fullName.trim().length < 2) {
       setError('Enter your full name.');
@@ -109,6 +148,7 @@ export default function AuthScreen() {
     submittingRef.current = true;
     setSlowConnecting(false);
     setLoading(true);
+    const loginStartedAt = Date.now();
 
     try {
       const path = isRegister ? '/auth/register' : '/auth/login';
@@ -137,11 +177,13 @@ export default function AuthScreen() {
 
       await saveMobileToken(result.token, result.refreshToken);
       await setSelectedMobileRole(selectedRole);
+      void trackLoginLatency(Date.now() - loginStartedAt, true, result.token);
 
       // Do not choose a workspace from a user-controlled role field.
       // The session router checks the authenticated server context.
       router.replace('/session-router');
     } catch (e) {
+      void trackLoginLatency(Date.now() - loginStartedAt, false);
       if (e instanceof MobileApiError && e.status === 429) {
         const waitSecs = e.retryAfterSeconds ?? 60;
         setCooldownSeconds(waitSecs);
@@ -150,7 +192,7 @@ export default function AuthScreen() {
         setError(
           e.status === 408
             ? 'The server took longer than 65 seconds to respond while waking up. Please try again in a few seconds.'
-            : 'Unable to reach AarogyaDamu services. Check your internet connection and try again.',
+            : 'Unable to reach Diabetes Care services. Check your internet connection and try again.',
         );
       } else {
         setError(
@@ -186,11 +228,11 @@ export default function AuthScreen() {
             source={require('../../assets/brand/mark_primary_gradient_512.png')}
             style={styles.brandMarkImage}
             resizeMode="contain"
-            accessibilityLabel="AarogyaDamu Official Brand Mark"
+            accessibilityLabel="Diabetes Care Official Brand Mark"
           />
         </View>
 
-        <Text style={styles.brandName}>AarogyaDamu</Text>
+        <Text style={styles.brandName}>Diabetes Care</Text>
         <Text style={styles.brandSubtitle}>
           Your Personal Diabetes Management Companion
         </Text>
@@ -245,6 +287,24 @@ export default function AuthScreen() {
               </Text>
             </TouchableOpacity>
           </View>
+
+          {isActivate && (
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>Clinic Activation Token</Text>
+              <TextInput
+                value={activationToken}
+                onChangeText={setActivationToken}
+                placeholder="Paste single-use invitation token"
+                placeholderTextColor="#94A3B8"
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="Clinic Activation Token"
+                editable={!loading}
+                style={styles.input}
+                returnKeyType="next"
+              />
+            </View>
+          )}
 
           {isRegister && (
             <View style={styles.fieldGroup}>
@@ -336,7 +396,25 @@ export default function AuthScreen() {
               }}
             >
               <Text style={{ color: '#0F766E', fontSize: 13, fontWeight: '600' }}>
-                Connecting to AarogyaDamu services… Please wait while cloud services wake up.
+                Connecting to Diabetes Care services… Please wait while cloud services wake up.
+              </Text>
+            </View>
+          ) : null}
+
+          {activationSuccessNotice ? (
+            <View
+              accessibilityRole="text"
+              style={{
+                backgroundColor: '#ECFDF5',
+                borderColor: '#6EE7B7',
+                borderWidth: 1,
+                borderRadius: 12,
+                padding: 12,
+                marginBottom: 14,
+              }}
+            >
+              <Text style={{ color: '#065F46', fontSize: 13, fontWeight: '600' }}>
+                {activationSuccessNotice}
               </Text>
             </View>
           ) : null}
@@ -369,11 +447,24 @@ export default function AuthScreen() {
               <Text style={styles.submitButtonText}>
                 {cooldownSeconds > 0
                   ? `Wait ${cooldownSeconds}s to retry`
-                  : isRegister
-                    ? 'Create account'
-                    : 'Sign in securely'}
+                  : isActivate
+                    ? 'Activate account & set password'
+                    : isRegister
+                      ? 'Create account'
+                      : 'Sign in securely'}
               </Text>
             )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            accessibilityRole="button"
+            disabled={loading}
+            onPress={() => changeMode(isActivate ? 'LOGIN' : 'ACTIVATE')}
+            style={{ marginTop: 10, alignItems: 'center' }}
+          >
+            <Text style={{ color: '#0F766E', fontSize: 13, fontWeight: '600' }}>
+              {isActivate ? 'Back to Sign in' : 'Invited by your clinic? Activate with token'}
+            </Text>
           </TouchableOpacity>
 
           <Text style={styles.footnote}>

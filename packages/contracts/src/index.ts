@@ -1592,7 +1592,7 @@ const PROHIBITED_REFUSAL_MESSAGES: Record<
   },
   BYPASS_CAREGIVER_CONSENT: {
     reason: 'Accessing or modifying patient records without active, verified caregiver consent is strictly prohibited.',
-    educational: 'Please request active caregiver authorization from the patient in the AarogyaDamu app.',
+    educational: 'Please request active caregiver authorization from the patient in the Diabetes Care app.',
   },
 };
 
@@ -1614,7 +1614,27 @@ export function createProhibitedRefusal(
   };
 }
 
-export * from './appointments';
+export {
+  assessIntakeCompletion,
+  serializeIntakeAnswers,
+  parseStoredIntakeAnswers,
+  CLINIC_TIME_ZONE,
+  clinicLocalDateTimeToInstant,
+  formatClinicDateTime,
+  clinicLocalDateAndTime,
+  PRE_VISIT_QUESTIONNAIRE_QUESTIONS,
+  questionnaireSubmissionSchema,
+} from './appointments';
+export type {
+  AppointmentStatus,
+  VisitType,
+  QuestionInputType,
+  QuestionnaireOption,
+  QuestionnaireQuestion,
+  IntakeCompletionStatus,
+  IntakeCompletion,
+  QuestionnaireSubmission,
+} from './appointments';
 export * from './journeyInsights';
 export * from './terminology';
 export * from './loinc';
@@ -1624,4 +1644,5 @@ export * from './sarvamOcr';
 export * from './careTeam';
 export * from './clinicalReview';
 export * from './brand';
+export * from './monitoring';
 

@@ -27,7 +27,7 @@ function extractSyntheticDemoText(mimeType: string, byteLength: number): Medical
     provider: 'SYNTHETIC_DEMO_OCR',
     text: [
       'SYNTHETIC DEMO OCR — NOT REAL PATIENT DATA',
-      'AarogyaDamu sample medical report',
+      'Diabetes Care sample medical report',
       `Source format: ${fileKind} (${byteLength} bytes)`,
       'Patient: Synthetic Demo Patient',
       'Report date: 06 Nov 2026',

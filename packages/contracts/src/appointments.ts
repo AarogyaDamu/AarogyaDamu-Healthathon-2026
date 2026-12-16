@@ -42,6 +42,127 @@ export interface QuestionnaireQuestion {
   clinicalRationale: string;
 }
 
+export type IntakeCompletionStatus = 'incomplete' | 'partially_completed' | 'completed';
+
+export interface IntakeCompletion {
+  status: IntakeCompletionStatus;
+  requiredAnswered: number;
+  requiredTotal: number;
+  percentage: number;
+}
+
+const REQUIRED_INTAKE_IDS = new Set([
+  'known_diabetes', 'detection_method', 'medication_adherence',
+  'hypoglycemia_episodes', 'thirst_or_urination', 'vision_problems',
+  'foot_sensations', 'foot_wounds', 'urinary_symptoms',
+  'kidney_or_leg_swelling', 'heart_disease', 'breathlessness',
+  'diet_or_exercise_plan',
+]);
+
+export function assessIntakeCompletion(
+  answers: Record<string, unknown>,
+  questions: Array<Pick<QuestionnaireQuestion, 'id' | 'required'>> = PRE_VISIT_QUESTIONNAIRE_QUESTIONS,
+): IntakeCompletion {
+  const required = questions.filter((question) => question.required);
+  const requiredAnswered = required.filter((question) => {
+    const answer = answers[question.id];
+    if (typeof answer === 'string') return answer.trim().length > 0;
+    if (typeof answer === 'number') return Number.isFinite(answer);
+    if (Array.isArray(answer)) return answer.some((item) => typeof item === 'string' && item.trim().length > 0);
+    return false;
+  }).length;
+  const requiredTotal = required.length;
+  return {
+    status: requiredAnswered === 0
+      ? 'incomplete'
+      : requiredAnswered === requiredTotal
+        ? 'completed'
+        : 'partially_completed',
+    requiredAnswered,
+    requiredTotal,
+    percentage: requiredTotal === 0 ? 100 : Math.round((requiredAnswered / requiredTotal) * 100),
+  };
+}
+
+export function serializeIntakeAnswers(answers: Record<string, unknown>, savedAt = new Date().toISOString()): string {
+  return JSON.stringify({
+    ...answers,
+    _intake: { ...assessIntakeCompletion(answers), version: '1.0', savedAt },
+  });
+}
+
+export function parseStoredIntakeAnswers(serialized: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(serialized);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Stored intake must be a JSON object.');
+  const answers = value as Record<string, unknown>;
+  return {
+    ...answers,
+    _intake: {
+      ...(answers._intake && typeof answers._intake === 'object' ? answers._intake as object : {}),
+      ...assessIntakeCompletion(answers),
+    },
+  };
+}
+
+export const CLINIC_TIME_ZONE = 'Asia/Kolkata';
+
+type LocalDateTimeParts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
+
+function getLocalDateTimeParts(date: Date, timeZone: string): LocalDateTimeParts {
+  const values = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) => Number(values.find((part) => part.type === type)?.value);
+  return { year: get('year'), month: get('month'), day: get('day'), hour: get('hour'), minute: get('minute'), second: get('second') };
+}
+
+function sameLocalMinute(a: LocalDateTimeParts, b: LocalDateTimeParts): boolean {
+  return a.year === b.year && a.month === b.month && a.day === b.day && a.hour === b.hour && a.minute === b.minute;
+}
+
+/** Resolve clinic wall time to an instant. Non-existent DST times are rejected; repeated times use the earlier instant. */
+export function clinicLocalDateTimeToInstant(localDate: string, localTime: string, timeZone = CLINIC_TIME_ZONE): Date {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(localDate);
+  const timeMatch = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(localTime);
+  if (!dateMatch || !timeMatch) throw new Error('Invalid clinic local date or time.');
+  const desired: LocalDateTimeParts = {
+    year: Number(dateMatch[1]), month: Number(dateMatch[2]), day: Number(dateMatch[3]),
+    hour: Number(timeMatch[1]), minute: Number(timeMatch[2]), second: Number(timeMatch[3] ?? '0'),
+  };
+  const wallMs = Date.UTC(desired.year, desired.month - 1, desired.day, desired.hour, desired.minute, desired.second);
+  const normalized = new Date(wallMs);
+  if (normalized.getUTCFullYear() !== desired.year || normalized.getUTCMonth() + 1 !== desired.month || normalized.getUTCDate() !== desired.day || desired.hour > 23 || desired.minute > 59 || desired.second > 59) {
+    throw new Error('Invalid clinic local date or time.');
+  }
+
+  const candidates = new Set<number>();
+  for (let delta = -36; delta <= 36; delta += 3) {
+    const probe = new Date(wallMs + delta * 60 * 60 * 1000);
+    const local = getLocalDateTimeParts(probe, timeZone);
+    const localAsUtc = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second);
+    const offset = localAsUtc - probe.getTime();
+    const candidate = wallMs - offset;
+    if (sameLocalMinute(getLocalDateTimeParts(new Date(candidate), timeZone), desired)) candidates.add(candidate);
+  }
+  if (candidates.size === 0) throw new Error(`That local time does not exist in ${timeZone} due to a daylight-saving transition.`);
+  return new Date(Math.min(...candidates));
+}
+
+export function formatClinicDateTime(instant: string | Date, timeZone = CLINIC_TIME_ZONE): string {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h12',
+  }).format(new Date(instant));
+}
+
+export function clinicLocalDateAndTime(instant: string | Date, timeZone = CLINIC_TIME_ZONE): { date: string; time: string } {
+  const parts = getLocalDateTimeParts(new Date(instant), timeZone);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return { date: `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`, time: `${pad(parts.hour)}:${pad(parts.minute)}` };
+}
+
 /**
  * Configurable Pre-Consultation Diabetes Assessment Questionnaire (AarogyaDamu Pre-Visit Protocol)
  * Designed in alignment with Apollo Sugar Clinics clinical intake protocols.
@@ -355,7 +476,7 @@ const makeIntakeQuestion = (
   title,
   inputType,
   options,
-  required: false,
+  required: REQUIRED_INTAKE_IDS.has(id),
   placeholder,
   clinicalRationale: 'Patient-reported response for clinician review.',
 });

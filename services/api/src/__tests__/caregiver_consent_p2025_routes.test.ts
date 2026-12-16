@@ -81,7 +81,7 @@ describe('Caregiver Consent P2025 Resilience & Route Verification Suite', () => 
         sessionId,
       },
       env.JWT_SECRET,
-      { expiresIn: '1h' }
+      { expiresIn: '1h', issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE }
     );
 
     patientToken = jwt.sign(
@@ -93,7 +93,7 @@ describe('Caregiver Consent P2025 Resilience & Route Verification Suite', () => 
         sessionId: 'session-patient-1',
       },
       env.JWT_SECRET,
-      { expiresIn: '1h' }
+      { expiresIn: '1h', issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE }
     );
   });
 
@@ -264,9 +264,16 @@ describe('Caregiver Consent P2025 Resilience & Route Verification Suite', () => 
         clinicalNotes: null,
       });
 
-      // Step 3: Concurrency event: Patient revokes consent at T1 (before task mutation commits).
-      // Inside prisma.$transaction, the atomic active-consent check finds status is no longer ACTIVE: count === 0
-      (prisma.caregiverConsent.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+      // Consent is active for the initial check, then absent inside the transaction.
+      (prisma.caregiverConsent.findFirst as jest.Mock)
+        .mockResolvedValueOnce({
+          id: consentId,
+          patientId,
+          caregiverEmail,
+          status: 'ACTIVE',
+          permissions: JSON.stringify(['VIEW_TASKS', 'COMPLETE_TASKS_ON_BEHALF']),
+        })
+        .mockResolvedValueOnce(null);
 
       const res = await request(app)
         .post(`/api/caregivers/patients/${patientId}/tasks/task-1/complete`)
@@ -284,15 +291,15 @@ describe('Caregiver Consent P2025 Resilience & Route Verification Suite', () => 
       // C. Confirms that audit log was NOT recorded
       expect(logAuditEvent).not.toHaveBeenCalled();
 
-      // D. Confirms updateMany was used as the concurrency check (no P2025 error)
-      expect(prisma.caregiverConsent.updateMany).toHaveBeenCalledWith({
+      // D. Confirms the in-transaction active-consent check ran before mutation.
+      expect(prisma.caregiverConsent.findFirst).toHaveBeenLastCalledWith({
         where: {
           id: consentId,
           patientId,
           status: 'ACTIVE',
           OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }],
         },
-        data: { lastAccessedAt: expect.any(Date) },
+        select: { id: true },
       });
       expect(prisma.caregiverConsent.update).not.toHaveBeenCalled();
     });
@@ -366,6 +373,43 @@ describe('Caregiver Consent P2025 Resilience & Route Verification Suite', () => 
         }),
         prisma
       );
+    });
+
+    it('accepts the legacy COMPLETE_TASKS consent for the same caregiver task action', async () => {
+      (prisma.caregiverConsent.findFirst as jest.Mock).mockResolvedValue({
+        id: consentId,
+        patientId,
+        caregiverEmail,
+        status: 'ACTIVE',
+        permissions: JSON.stringify(['VIEW_TASKS', 'COMPLETE_TASKS']),
+      });
+      (prisma.careTask.findFirst as jest.Mock).mockResolvedValue({
+        id: 'task-1',
+        userId: patientId,
+        title: 'Synthetic training task',
+        status: 'PENDING',
+        clinicalNotes: null,
+      });
+      (prisma.caregiverConsent.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+      (prisma.careTask.update as jest.Mock).mockResolvedValue({
+        id: 'task-1',
+        status: 'COMPLETED',
+        completedAt: new Date(),
+        completedById: caregiverId,
+        completedByRole: 'CAREGIVER',
+      });
+
+      const res = await request(app)
+        .post(`/api/caregivers/patients/${patientId}/tasks/task-1/complete`)
+        .set('Authorization', `Bearer ${caregiverToken}`)
+        .send({ notes: 'Synthetic training confirmation' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.task.status).toBe('COMPLETED');
+      expect(prisma.careTask.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 'task-1' },
+        data: expect.objectContaining({ completedByRole: 'CAREGIVER', completedById: caregiverId }),
+      }));
     });
 
     it('ORDERING 4: subsequent requests after revocation are strictly denied (403)', async () => {
@@ -460,17 +504,14 @@ describe('Caregiver Consent P2025 Resilience & Route Verification Suite', () => 
         // Concurrent patient revocation executes and commits at barrier
         revocationCommitted = true;
 
-        // Caregiver transaction continues and attempts row-lock updateMany on consent
+        // Caregiver transaction continues and observes the committed revocation.
         const mockTx = {
           ...prisma,
           caregiverConsent: {
             ...prisma.caregiverConsent,
-            updateMany: jest.fn().mockImplementation(async ({ where }) => {
-              // Row lock check: since revocationCommitted is true, database row is REVOKED
-              if (revocationCommitted && where.status === 'ACTIVE') {
-                return { count: 0 }; // Zero rows matched
-              }
-              return { count: 1 };
+            findFirst: jest.fn().mockImplementation(async ({ where }) => {
+              if (revocationCommitted && where.status === 'ACTIVE') return null;
+              return { id: consentId };
             }),
           },
           careTask: {

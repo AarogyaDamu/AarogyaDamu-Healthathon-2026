@@ -134,8 +134,8 @@ export default function ProfileScreen() {
   const [profile, setProfile] = useState<UserProfile>({
     email: '',
     fullName: 'Patient',
-    diabetesType: 'TYPE_2',
-    diagnosisYear: 2021,
+    diabetesType: 'UNKNOWN',
+    diagnosisYear: undefined,
     primaryClinician: 'Unassigned',
     knownAllergies: 'None documented',
     targetFastingMin: 80,
@@ -165,8 +165,8 @@ export default function ProfileScreen() {
   const [savingPersonal, setSavingPersonal] = useState(false);
 
   // Edit Health Form
-  const [editDiabetesType, setEditDiabetesType] = useState('TYPE_2');
-  const [editDiagnosisYear, setEditDiagnosisYear] = useState('2021');
+  const [editDiabetesType, setEditDiabetesType] = useState('UNKNOWN');
+  const [editDiagnosisYear, setEditDiagnosisYear] = useState('');
   const [editAllergies, setEditAllergies] = useState('None documented');
   const [editClinician, setEditClinician] = useState('');
   const [editFastingMin, setEditFastingMin] = useState('80');
@@ -230,8 +230,8 @@ export default function ProfileScreen() {
             email: resolvedEmail || 'Not available',
             fullName: p.fullName || 'Patient',
             dateOfBirth: p.dateOfBirth,
-            diabetesType: p.diabetesType || 'TYPE_2',
-            diagnosisYear: p.diagnosisYear || 2021,
+            diabetesType: p.diabetesType || 'UNKNOWN',
+            diagnosisYear: p.diagnosisYear ?? undefined,
             primaryClinician: p.primaryClinician || 'Unassigned',
             knownAllergies: p.knownAllergies || 'None documented',
             targetFastingMin: p.targetFastingMin || 80,
@@ -246,8 +246,8 @@ export default function ProfileScreen() {
           setEditDob(p.dateOfBirth ? p.dateOfBirth.slice(0, 10) : '');
           setEditPhone(p.emergencyContactPhone || '');
           setEditLanguage(p.preferredLanguage || 'English');
-          setEditDiabetesType(p.diabetesType || 'TYPE_2');
-          setEditDiagnosisYear(String(p.diagnosisYear || 2021));
+          setEditDiabetesType(p.diabetesType || 'UNKNOWN');
+          setEditDiagnosisYear(p.diagnosisYear == null ? '' : String(p.diagnosisYear));
           setEditAllergies(p.knownAllergies || 'None documented');
           setEditClinician(p.primaryClinician || '');
         } else if (resolvedEmail) {
@@ -324,7 +324,7 @@ export default function ProfileScreen() {
         method: 'PUT',
         body: JSON.stringify({
           diabetesType: editDiabetesType,
-          diagnosisYear: parseInt(editDiagnosisYear, 10) || 2021,
+          diagnosisYear: editDiagnosisYear.trim() ? parseInt(editDiagnosisYear, 10) : null,
           primaryClinician: editClinician.trim() || undefined,
           knownAllergies: editAllergies.trim() || undefined,
           targetFastingMin: parseFloat(editFastingMin) || 80,
@@ -394,7 +394,7 @@ export default function ProfileScreen() {
       VIEW_MEDICATIONS: existing.includes('VIEW_MEDICATIONS'),
       VIEW_MEDICATION_ADHERENCE: existing.includes('VIEW_MEDICATION_ADHERENCE'),
       VIEW_TASKS: existing.includes('VIEW_TASKS'),
-      COMPLETE_TASKS_ON_BEHALF: existing.includes('COMPLETE_TASKS_ON_BEHALF') || existing.includes('LOG_ON_BEHALF'),
+      COMPLETE_TASKS_ON_BEHALF: existing.includes('COMPLETE_TASKS_ON_BEHALF') || existing.includes('COMPLETE_TASKS') || existing.includes('LOG_ON_BEHALF'),
       VIEW_APPOINTMENTS: existing.includes('VIEW_APPOINTMENTS') || existing.includes('VIEW_CONSULTATIONS'),
       VIEW_REPORTS: existing.includes('VIEW_REPORTS') || existing.includes('VIEW_DOCUMENTS'),
       VIEW_HEALTH_TIMELINE: existing.includes('VIEW_HEALTH_TIMELINE') || existing.includes('VIEW_CARE_PLAN'),
@@ -495,10 +495,23 @@ export default function ProfileScreen() {
       try {
         const granted = await registerForPushNotifications();
         if (granted) {
-          const pseudoToken = `device-push-${Date.now()}`;
-          await notificationsApi.registerPushToken(pseudoToken, 'EXPO', Platform.OS);
+          let deviceToken: string | null = null;
+          try {
+            const NotificationsModule = await import('expo-notifications');
+            if (typeof NotificationsModule.getExpoPushTokenAsync === 'function') {
+              const tokenRes = await NotificationsModule.getExpoPushTokenAsync();
+              if (tokenRes?.data && !tokenRes.data.startsWith('device-push-')) {
+                deviceToken = tokenRes.data;
+              }
+            }
+          } catch {
+            // Remote push project token may not be provisioned in local preview builds; local reminders still work
+          }
+          if (deviceToken) {
+            await notificationsApi.registerPushToken(deviceToken, 'EXPO', Platform.OS);
+          }
           await handleTogglePref('pushEnabled', true);
-          showToast('Push notifications enabled');
+          showToast(deviceToken ? 'Push notifications enabled' : 'Local notification permissions enabled');
         } else {
           showToast('Push notification permission was not granted by device.');
         }
@@ -515,9 +528,15 @@ export default function ProfileScreen() {
   const handleLogout = async () => {
     try {
       try {
-        await notificationsApi.unregisterPushToken('device-push-session');
+        const NotificationsModule = await import('expo-notifications');
+        if (typeof NotificationsModule.getExpoPushTokenAsync === 'function') {
+          const tokenRes = await NotificationsModule.getExpoPushTokenAsync();
+          if (tokenRes?.data && !tokenRes.data.startsWith('device-push-')) {
+            await notificationsApi.unregisterPushToken(tokenRes.data);
+          }
+        }
       } catch {
-        // Ignore unregister errors during logout
+        // Ignore unregister errors when remote push token is unavailable
       }
       await logoutMobileSession();
       await clearMobileToken();
@@ -667,11 +686,11 @@ export default function ProfileScreen() {
               <View style={styles.infoGrid}>
                 <View style={styles.infoRow}>
                   <Text style={styles.infoLabel}>Diabetes Classification</Text>
-                  <Text style={styles.infoValueHighlight}>{profile.diabetesType.replace(/_/g, ' ')}</Text>
+                  <Text style={styles.infoValueHighlight}>{profile.diabetesType && profile.diabetesType !== 'UNKNOWN' ? profile.diabetesType.replace(/_/g, ' ') : 'Not recorded'}</Text>
                 </View>
                 <View style={styles.infoRow}>
                   <Text style={styles.infoLabel}>Diagnosis Year</Text>
-                  <Text style={styles.infoValue}>{profile.diagnosisYear || 2021}</Text>
+                  <Text style={styles.infoValue}>{profile.diagnosisYear ?? 'Not recorded'}</Text>
                 </View>
                 <View style={styles.infoRow}>
                   <Text style={styles.infoLabel}>Primary Endocrinologist</Text>
@@ -968,7 +987,7 @@ export default function ProfileScreen() {
               onPress={handleLogout}
               activeOpacity={0.88}
               accessibilityRole="button"
-              accessibilityLabel="Sign Out of AarogyaDamu"
+              accessibilityLabel="Sign Out of Diabetes Care"
             >
               <LogOut color="#DC2626" size={18} />
               <Text style={styles.logoutCardText}>Sign Out (Logout Session)</Text>
@@ -1447,7 +1466,7 @@ export default function ProfileScreen() {
 
             <ScrollView style={{ maxHeight: 320 }} showsVerticalScrollIndicator={false}>
               <Text style={styles.privacyBody}>
-                AarogyaDamu complies with the Indian Digital Personal Data Protection Act (DPDP), ABDM health records guidelines, and international clinical safety standards.
+                Diabetes Care complies with the Indian Digital Personal Data Protection Act (DPDP), ABDM health records guidelines, and international clinical safety standards.
                 {'\n\n'}
                 1. Zero Audio Retention: Voice interactions with the Damu AI companion are processed entirely in ephemeral memory and discarded immediately upon transcription.
                 {'\n\n'}

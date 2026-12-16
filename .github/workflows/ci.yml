@@ -42,7 +42,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js runtime (from .nvmrc: 22.x)
+      - name: "Setup Node.js runtime (from .nvmrc: 22.x)"
         uses: actions/setup-node@v4
         with:
           node-version-file: '.nvmrc'
@@ -68,6 +68,8 @@ jobs:
 
       - name: Validate Prisma schema
         run: npm run db:validate
+        env:
+          DATABASE_URL: postgresql://aarogyadamu:ci-postgres-password@localhost:5432/aarogyadamu_test?schema=public
 
       - name: Validate and apply database migrations on disposable PostgreSQL
         run: npm --workspace=services/api run prisma:deploy
@@ -87,7 +89,8 @@ jobs:
         run: npm run test:api
         env:
           NODE_ENV: test
-          AAROGYADAMU_TEST_DATABASE_URL: postgresql://aarogyadamu:ci-postgres-password@localhost:5432/aarogyadamu_test?schema=public
+          AAROGYADAMU_TEST_DATABASE_URL: postgresql://aarogyadamu_app:ci-runtime-test-pass@127.0.0.1:5432/aarogyadamu_test?schema=public
+          AAROGYADAMU_TEST_MIGRATION_DATABASE_URL: postgresql://aarogyadamu:ci-postgres-password@127.0.0.1:5432/aarogyadamu_test?schema=public
 
       - name: Run web frontend test suite
         run: npm run test:web

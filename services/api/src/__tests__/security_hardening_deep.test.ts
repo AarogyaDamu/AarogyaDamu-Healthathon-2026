@@ -338,7 +338,7 @@ describe('AarogyaDamu Complete Security Hardening & Authorization Test Suite', (
 
       await expect(
         PracticeService.addStaffMember('owner-1', 'p-1', 'unregistered@example.com', 'RECEPTIONIST')
-      ).rejects.toThrow('does not have an AarogyaDamu account');
+      ).rejects.toThrow('does not have a Diabetes Care account');
     });
 
     it('SEC-RBAC-03: PracticeProfileUpdateSchema strictly rejects unauthorized administrative / tenant fields', () => {

@@ -5,6 +5,7 @@ import { router } from 'expo-router';
 import { Bell, Pill, Activity, Calendar, ShieldCheck } from 'lucide-react-native';
 import { AppButton } from '../../components/ui/AppButton';
 import { useToast } from '../../components/ui/ToastProvider';
+import { registerForPushNotifications } from '../../src/api/services/notificationService';
 import { theme } from '../../src/theme';
 
 export default function PermissionsScreen() {
@@ -15,8 +16,15 @@ export default function PermissionsScreen() {
   const handleEnableNotifications = async () => {
     setLoading(true);
     try {
-      await new Promise((res) => setTimeout(res, 500));
-      showToast('Notifications enabled for medication and sugar checks');
+      const granted = await registerForPushNotifications();
+      if (granted) {
+        showToast('Notifications enabled for medication and sugar checks');
+      } else {
+        showToast('Notification permission was not granted; you can enable it later in Settings.');
+      }
+      router.replace('/session-router');
+    } catch {
+      showToast('Unable to configure device notifications right now.');
       router.replace('/session-router');
     } finally {
       setLoading(false);

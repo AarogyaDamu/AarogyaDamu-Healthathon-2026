@@ -4,6 +4,8 @@ import { requireClinician } from '../middleware/requireClinician';
 import { requireFeature } from '../middleware/requireFeature';
 import { resolvePatientContext } from '../permissions/evaluator';
 import { logClinicalAccessEvent, logClinicalMutationEvent } from '../audit/clinicalAuditLogger';
+import { recordUsageEvent } from '../services/usageMonitoringService';
+import { resolveRequestSurface } from '../audit/authDiagnostics';
 import {
   MedicationCreateSchema,
   MedicationUpdateSchema,
@@ -119,6 +121,14 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
         },
       },
     });
+    const actorUser = (req as any).user;
+    if (actorUser && !actorUser.isClinician) {
+      void recordUsageEvent({
+        surface: resolveRequestSurface(req) === 'ANDROID_APP' ? 'ANDROID_APP' : 'PATIENT_PORTAL',
+        eventType: 'MEDICINES_ACCESSED',
+        userId: actorUser.id,
+      });
+    }
 
     const actorId = (req as any).user?.id || effectivePatientId;
     void logClinicalAccessEvent({

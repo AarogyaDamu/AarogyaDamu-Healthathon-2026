@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
+import { env } from '../config/env';
 import { prisma } from '../db/prisma';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
 import { AuthorizationError, resolvePatientContext } from '../permissions/evaluator';
@@ -7,6 +8,18 @@ import { logAuditEvent } from '../audit/auditLogger';
 
 const router = Router();
 const EXCHANGE_KEY_PREFIX = 'synthetic-abha-v1';
+
+// Commercial safeguard: ABHA synthetic demonstration sandbox must never be callable in production.
+router.use((_req: Request, res: Response, next: NextFunction) => {
+  if (env.APP_ENV === 'production') {
+    res.status(403).json({
+      error: 'Synthetic ABHA sandbox is disabled in production until live ABDM integration is configured.',
+      code: 'ABDM_INTEGRATION_NOT_ACTIVE',
+    });
+    return;
+  }
+  next();
+});
 
 function syntheticAbhaId(patientId: string): string {
   const digits = createHash('sha256')

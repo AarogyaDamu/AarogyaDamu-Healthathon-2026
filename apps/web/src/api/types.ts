@@ -1,4 +1,5 @@
 export type DiabetesType =
+  | 'UNKNOWN'
   | 'TYPE_1_DIABETES'
   | 'TYPE_2_DIABETES'
   | 'GESTATIONAL_DIABETES'
@@ -113,6 +114,7 @@ export interface DashboardResponse {
     clinicianName: string;
     facilityName: string;
     scheduledAt: string;
+    timeZone?: string;
     purpose: string;
   } | null;
   isSyntheticDemo: boolean;
@@ -698,6 +700,7 @@ export interface DoctorAppointmentItem {
   doctorName: string;
   doctorEmail?: string;
   scheduledAt: string;
+  timeZone?: string;
   durationMinutes: number;
   reason: string;
   visitType: string;
@@ -986,3 +989,13 @@ export interface CgmAgpComputedReport {
   hasDedicatedBackendEndpoint: false;
   hourlyPercentiles: CgmAgpHourlyPercentile[];
 }
+
+export type {
+  MonitoringSurface,
+  MonitoringEventType,
+  UsageEventIngestInput,
+  UsageMonitoringSummaryQuery,
+  UsageMonitoringSummaryResponse,
+  LoginTrendPoint,
+  DeviceVersionMetric,
+} from '@aarogyadamu/contracts';

@@ -49,7 +49,7 @@ test('doctor appointments component provides comprehensive visit management cont
 test('doctor appointments component enforces clinical safety disclaimer on intake review', () => {
   const comp = source(path.join('components', 'DoctorAppointments.tsx'));
 
-  assert.match(comp, /AarogyaDamu pre-consultation protocol/);
+  assert.match(comp, /Intake status:.*Unanswered required questions remain incomplete/);
   assert.match(comp, /do not constitute a diagnostic directive/);
   assert.match(comp, /Clinical Attention/);
 });

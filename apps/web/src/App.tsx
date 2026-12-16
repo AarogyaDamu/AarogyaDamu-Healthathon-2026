@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import AuthPage from './pages/Auth';
-import { DoctorWorkstation } from './components/DoctorWorkstation';
 import { useAuth } from './context/AuthContext';
 import { apiFetch } from './api/client';
+
+const DoctorWorkstation = lazy(() => import('./components/DoctorWorkstation'));
 
 interface NotificationRecord {
   id: string;
@@ -107,20 +108,25 @@ export default function App() {
 
   return (
     <div>
-      <DoctorWorkstation
-        onLogout={handleLogout}
-        doctorName={
-          profile?.fullName && !profile.fullName.toLowerCase().includes('kulkarni') && !profile.fullName.toLowerCase().includes('anjali') && !profile.fullName.toLowerCase().includes('kavitha')
-            ? profile.fullName
-            : (user.email && !user.email.toLowerCase().includes('kulkarni') && !user.email.toLowerCase().includes('anjali') && !user.email.toLowerCase().includes('kavitha')
-                ? user.email
-                : 'Dr. Rupam')
-        }
-        doctorEmail={user.email && !user.email.toLowerCase().includes('kulkarni') && !user.email.toLowerCase().includes('kavitha') ? user.email : 'dr.rupam.pilot@aarogyadamu.local'}
-        isSyntheticDemo={Boolean(user.isSyntheticDemo)}
-        onToggleNotifications={() => setShowNotifications(true)}
-        unreadCount={unreadCount}
-      />
+      <Suspense
+        fallback={(
+          <main className="flex min-h-screen items-center justify-center bg-[#F4F7FA] text-slate-700">
+            <div className="flex items-center gap-3" role="status" aria-live="polite">
+              <span className="h-5 w-5 animate-spin rounded-full border-2 border-teal-700 border-t-transparent" />
+              <span className="text-sm font-medium">Loading Diabetes Care Workstation…</span>
+            </div>
+          </main>
+        )}
+      >
+        <DoctorWorkstation
+          onLogout={handleLogout}
+          doctorName={profile?.fullName || user.email || 'Attending Clinician'}
+          doctorEmail={user.email || ''}
+          isSyntheticDemo={Boolean(user.isSyntheticDemo)}
+          onToggleNotifications={() => setShowNotifications(true)}
+          unreadCount={unreadCount}
+        />
+      </Suspense>
 
       {showNotifications && (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/60 backdrop-blur-sm">

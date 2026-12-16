@@ -183,7 +183,7 @@ export default function ConsultationScreen() {
 
   const handleShareSummary = async (summary: DoctorSummary) => {
     const text = [
-      `AarogyaDamu Approved Doctor Consultation Note`,
+      `Diabetes Care Approved Doctor Consultation Note`,
       `Physician: ${summary.clinicianName}`,
       `Facility: ${summary.facilityName}`,
       `Date: ${new Date(summary.approvedAt).toLocaleDateString()}`,
@@ -192,7 +192,7 @@ export default function ConsultationScreen() {
       summary.structuredNote?.medications ? `\nMedications:\n- ${summary.structuredNote.medications.join('\n- ')}` : '',
       summary.structuredNote?.lifestyleGoals ? `\nLifestyle Goals: ${summary.structuredNote.lifestyleGoals}` : '',
       `\nNext Follow-up: in ${summary.structuredNote?.followUpWeeks || 12} weeks`,
-      `\n[Verified by Treating Physician • AarogyaDamu Clinical Record]`,
+      `\n[Verified by Treating Physician • Diabetes Care Clinical Record]`,
     ]
       .filter(Boolean)
       .join('\n');

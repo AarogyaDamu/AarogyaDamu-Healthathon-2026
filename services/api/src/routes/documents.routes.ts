@@ -14,6 +14,8 @@ import {
   PrivateStorageUnavailableError,
 } from '../services/storageService';
 import { logAuditEvent } from '../audit/auditLogger';
+import { resolveRequestSurface } from '../audit/authDiagnostics';
+import { recordUsageEvent } from '../services/usageMonitoringService';
 
 const router = Router();
 import { prisma } from '../db/prisma';
@@ -182,6 +184,14 @@ router.get('/:id/preview', requireAuth, async (req: Request, res: Response): Pro
       action: 'DOCUMENT_PREVIEWED',
       entityType: 'HealthDocument',
       entityId: doc.id,
+    });
+
+    const docActor = (req as AuthenticatedRequest).user;
+    void recordUsageEvent({
+      surface: docActor?.isClinician ? 'DOCTOR_PORTAL' : resolveRequestSurface(req),
+      eventType: docActor?.isClinician ? 'REPORT_REVIEWED' : 'REPORT_VIEWED',
+      userId: docActor?.id || null,
+      practiceId: doc.practiceId || null,
     });
 
     res.send(stored.buffer);
