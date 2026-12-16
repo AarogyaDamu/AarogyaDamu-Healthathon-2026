@@ -1,6 +1,11 @@
 -- 1. Allow SECURITY DEFINER relationship helpers owned by aarogyadamu_relationship_checker
--- to read the signed transaction-bound actor context while preserving NOLOGIN/NOBYPASSRLS.
-GRANT EXECUTE ON FUNCTION public._verify_and_get_context(TEXT) TO aarogyadamu_relationship_checker;
+-- and migration-owner SECURITY DEFINER helpers/triggers (such as DoctorPatientAssignment
+-- and appointment/lifecycle guards) to evaluate the signed transaction-bound context verifier.
+-- _verify_and_get_context(TEXT) is owned by aarogyadamu_context_verifier (20261209100000),
+-- so non-superuser migration owners temporarily inherit that role via their ADMIN OPTION.
+GRANT aarogyadamu_context_verifier TO CURRENT_USER;
+GRANT EXECUTE ON FUNCTION public._verify_and_get_context(TEXT) TO CURRENT_USER, aarogyadamu_relationship_checker;
+REVOKE aarogyadamu_context_verifier FROM CURRENT_USER;
 GRANT EXECUTE ON FUNCTION public.current_app_user_id() TO aarogyadamu_relationship_checker;
 
 -- 2. Extend user_read_policy to include MANAGE_CONSULTATIONS caregiver scope and
